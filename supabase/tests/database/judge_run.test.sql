@@ -6,7 +6,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(37);
+select plan(38);
 
 -- A clean slate inside this transaction (rolled back at the end).
 delete from public.chain_handoff_acceptances;
@@ -119,6 +119,8 @@ select pg_temp.organisation('orgC', pg_temp.a('p2'), 'Kopano Test Org', 'Custodi
 select has_function('public', 'judge_run', '{}'::name[], 'public.judge_run() exists');
 select is_definer('public', 'judge_run', '{}'::name[], 'judge_run is security definer');
 select function_returns('public', 'judge_run', '{}'::name[], 'jsonb', 'judge_run returns jsonb');
+select is((select proconfig from pg_catalog.pg_proc where oid = 'public.judge_run()'::regprocedure),
+  array['search_path=""']::text[], 'judge_run pins an empty search_path');
 
 -- 2. Only anon may execute it.
 select function_privs_are('public', 'judge_run', '{}'::name[], 'anon', array['EXECUTE'],

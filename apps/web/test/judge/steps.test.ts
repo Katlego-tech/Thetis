@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { formatKg, pageState, shorten, toSteps } from "@/data/judge/steps";
-import { INTAKE, LOAN, LOCK, loadedView, sig } from "./fixture";
+import { INTAKE, LOAN, LOCK, loadedView, ORG, sig } from "./fixture";
 
 test("pageState follows the stated order: not configured, halted, indexing, loaded", () => {
   expect(pageState({ configured: false })).toBe("not_configured");
@@ -10,6 +10,8 @@ test("pageState follows the stated order: not configured, halted, indexing, load
   expect(pageState({ ...view, expectedTransactions: 3 })).toBe("loaded");
   expect(pageState({ ...view, expectedTransactions: 10 })).toBe("indexing");
   expect(pageState({ ...view, checkpoint: null })).toBe("indexing");
+  // Every transaction but a refusal still missing is not the whole record.
+  expect(pageState({ ...view, expectedRefusals: 3 })).toBe("indexing");
   const checkpoint =
     view.checkpoint ??
     (() => {
@@ -157,4 +159,52 @@ test("kilograms format exactly, never through Number", () => {
   );
   expect(formatKg(0n)).toBe("0 t (0 kg)");
   expect(formatKg(2000000n)).toBe("2,000 t (2,000,000 kg)");
+});
+
+const one = (instruction: string, event: string, data: Record<string, unknown>) => {
+  const view = loadedView();
+  view.transactions = [
+    {
+      signature: sig(14),
+      slot: 700,
+      blockTime: "2026-11-28T00:11:40.000Z",
+      commitment: "confirmed",
+      events: [{ index: 0, instruction, event, data }],
+    },
+  ];
+  view.refusals = [];
+  const [step] = toSteps(view);
+  if (!step) throw new Error("no step");
+  return step;
+};
+
+test("a valuation date a Date cannot hold is left out, never thrown", () => {
+  expect(
+    one("SetValuation", "ValuationSet", { valuePerKg: "20", validUntil: "99999999999999" }).facts,
+  ).toEqual([{ label: "Value per kg", value: "20 minor units" }]);
+  expect(
+    one("SetValuation", "ValuationSet", { valuePerKg: "20", validUntil: "1800000000" }).facts[1],
+  ).toEqual({ label: "Valid until", value: "15 Jan 2027, 10:00 SAST" });
+});
+
+test("a release intent names its buyer, or shows the buyer's address shortened", () => {
+  const buyer = "8dqQB2d9phZbmEGMHkrpsvDCawmk7Baf97K9ax4hReSt";
+  expect(
+    one("CreateReleaseIntent", "ReleaseIntentCreated", {
+      seller: ORG.khunou,
+      buyer: ORG.port,
+      quantityKg: "2000000",
+      price: "40000000",
+    }),
+  ).toMatchObject({
+    signedBy: ["Khunou Ore Exports (seller)"],
+    facts: [
+      { label: "Buyer", value: "Port Terminal T1" },
+      { label: "Quantity", value: "2,000 t (2,000,000 kg)" },
+      { label: "Price", value: "40,000,000 minor units" },
+    ],
+  });
+  expect(
+    one("CreateReleaseIntent", "ReleaseIntentCreated", { seller: ORG.khunou, buyer }).facts,
+  ).toEqual([{ label: "Buyer", value: "8dqQ\u2026ReSt" }]);
 });

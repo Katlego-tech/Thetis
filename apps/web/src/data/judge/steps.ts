@@ -31,7 +31,8 @@ export function pageState(view: JudgeView): PageState {
   if (
     checkpoint === null ||
     checkpoint.status === "backfilling" ||
-    view.transactions.length < view.expectedTransactions
+    view.transactions.length < view.expectedTransactions ||
+    view.refusals.length < view.expectedRefusals
   )
     return "indexing";
   return "loaded";
@@ -100,6 +101,13 @@ function runMoney(view: ConfiguredJudgeView): Money | null {
       seen.set(`${currency}/${decimals}`, { currency, decimals });
     }
   return seen.size === 1 ? ([...seen.values()][0] ?? null) : null;
+}
+
+/** An i64 of Unix seconds as a date, or null when it is not one a Date can hold. */
+function chainDate(value: unknown): string | null {
+  if (typeof value !== "string" || !/^-?[0-9]{1,19}$/.test(value)) return null;
+  const date = new Date(Number(value) * 1000);
+  return Number.isNaN(date.getTime()) ? null : formatDateTime(date.toISOString());
 }
 
 function u64(value: unknown): bigint | null {
@@ -190,11 +198,7 @@ function factsAndSigners(
       title = "Valuation set";
       signedBy.push("the lender");
       add("Value per kg", amount(d.valuePerKg));
-      const until = typeof d.validUntil === "string" ? Number(d.validUntil) : Number.NaN;
-      add(
-        "Valid until",
-        Number.isSafeInteger(until) ? formatDateTime(new Date(until * 1000).toISOString()) : null,
-      );
+      add("Valid until", chainDate(d.validUntil));
       break;
     }
     case "IssueLot": {
@@ -271,6 +275,7 @@ function factsAndSigners(
       const d = of("ReleaseIntentCreated");
       title = "Release intent created";
       sign(d.seller, "seller");
+      add("Buyer", ctx.name(d.buyer));
       add("Quantity", kg(d.quantityKg));
       add("Price", amount(d.price));
       break;

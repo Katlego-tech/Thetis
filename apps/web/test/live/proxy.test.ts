@@ -192,6 +192,8 @@ test("in judge mode every path but /run answers 307 to /run, and no session is r
   for (const path of [...PATHS, "/invite/abc", "/account", "/khunou/lots/CR-0001?tab=custody"]) {
     const response = await proxy(request(path));
     expect(response.status).toBe(307);
+    // The request's own origin, which Next's adapter turns into the relative Location "/run" on
+    // the wire (checked against the standalone server): a relative value here would be refused.
     expect(response.headers.get("location")).toBe("http://localhost:3100/run");
   }
   passesThrough(await proxy(request("/run")));

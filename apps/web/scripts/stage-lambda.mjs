@@ -36,6 +36,34 @@ function digestOf(key, image) {
   return value;
 }
 
+/**
+ * The hosted build inlines NEXT_PUBLIC_* values, and a laptop's .env.local would otherwise supply
+ * them: both must come from the process environment, and never name a local database.
+ */
+function checkEnvironment() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  if (!url || !key) {
+    fail(
+      "set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in the environment to the hosted project's values",
+    );
+  }
+  let host;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    fail(`NEXT_PUBLIC_SUPABASE_URL is not a URL (${url})`);
+  }
+  if (host === "localhost" || host === "127.0.0.1") {
+    fail(
+      `NEXT_PUBLIC_SUPABASE_URL names a local database (${url}); set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY to the hosted project's values`,
+    );
+  }
+}
+
+checkEnvironment();
+if (process.argv.includes("--check-env")) process.exit(0);
+
 if (!existsSync(`${standalone}/apps/web/server.js`)) {
   fail("no .next/standalone/apps/web/server.js; run THETIS_WEB_OUTPUT=standalone next build first");
 }

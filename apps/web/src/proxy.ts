@@ -22,6 +22,9 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   // The hosted judge site serves the public run page only, and reads no session at all.
   if (process.env.THETIS_SITE_MODE === "judge") {
     if (pathname === "/run") return NextResponse.next();
+    // Same host as the request, so Next's adapter sends Location as the relative "/run": behind
+    // CloudFront the request names the function's own host, never the site's. (A relative
+    // Location given here is refused by the adapter, which parses it as an absolute URL.)
     return NextResponse.redirect(new URL("/run", request.url), 307);
   }
   if (PUBLIC_PATH.test(pathname)) return NextResponse.next();
