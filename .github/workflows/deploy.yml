@@ -51,8 +51,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.sha || github.event.workflow_run.head_sha }}
-          # Two commits for the path filter; the whole history for a rollback's ancestry check.
-          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '2' }}
+          # The commit alone for a merge (the tip check fetches main); the whole history for a
+          # rollback's ancestry check.
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && '0' || '1' }}
           persist-credentials: false
 
       - name: Check a rollback commit is on main
@@ -71,8 +72,10 @@ jobs:
             exit 1
           fi
 
-      - name: Decide whether this merge touches a deployed surface
-        id: changes
+      # Every successful checks run on main deploys, but only for the newest commit: a run that
+      # waited behind a later merge must never deploy older code over newer.
+      - name: Check this merge is still the tip of main
+        id: tip
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -82,26 +85,27 @@ jobs:
             echo "deploy=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          pattern='^(apps/web/|services/worker/|infra/|supabase/migrations/|packages/|pnpm-lock\.yaml$)'
-          if git diff --name-only HEAD^ HEAD | grep -Eq "$pattern"; then
-            echo "deploy=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "nothing to deploy"
+          git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
+          if [[ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]]; then
+            echo "::notice::a newer commit on main will deploy"
             echo "deploy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
 
       # Migrations are pushed to the hosted project by hand. A commit whose newest migration is
       # later than the last one pushed would deploy a worker or web that needs it, so stop here.
       - name: Refuse to deploy ahead of the hosted migrations
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         shell: bash
         env:
           HOSTED_MIGRATIONS_THROUGH: ${{ vars.HOSTED_MIGRATIONS_THROUGH }}
         run: |
           set -euo pipefail
           newest=$(find supabase/migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | LC_ALL=C sort | tail -n 1)
-          if [[ -z "$HOSTED_MIGRATIONS_THROUGH" ]]; then
-            echo "::error::HOSTED_MIGRATIONS_THROUGH is not set."
+          # A migration file name, so a value such as "latest" cannot sort last and pass.
+          if [[ ! "$HOSTED_MIGRATIONS_THROUGH" =~ ^[0-9]{14}_[a-z0-9_]+\.sql$ ]]; then
+            echo "::error::HOSTED_MIGRATIONS_THROUGH must be a migration file name such as 20261128000100_judge_run.sql (got \"$HOSTED_MIGRATIONS_THROUGH\")."
             exit 1
           fi
           if [[ "$(printf '%s\n%s\n' "$newest" "$HOSTED_MIGRATIONS_THROUGH" | LC_ALL=C sort | tail -n 1)" != "$HOSTED_MIGRATIONS_THROUGH" ]]; then
@@ -111,12 +115,12 @@ jobs:
           echo "Hosted migrations cover $newest."
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         with:
           node-version: "24"
 
       - name: Install (frozen lockfile)
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -125,19 +129,12 @@ jobs:
 
       # Both images are ARM64 and the runner is x86.
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         with:
           platforms: arm64
 
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
-        if: steps.changes.outputs.deploy == 'true'
-        with:
-          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
-
       - name: Build the worker and the judge web image tree
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         shell: bash
         env:
           # Next inlines public variables at build time; the Lambda receives the same values.
@@ -149,8 +146,17 @@ jobs:
           pnpm --filter @thetis/worker build
           pnpm --filter @thetis/web build:judge
 
+      # After the build, so repository build scripts run without an AWS session. QEMU and the
+      # image builds run inside cdk deploy.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+        if: steps.tip.outputs.deploy == 'true'
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+
       - name: Deploy Worker, Web and Ops
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         shell: bash
         env:
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
@@ -177,7 +183,7 @@ jobs:
             "$prefix-Worker" "$prefix-Web" "$prefix-Ops"
 
       - name: Smoke-check the page
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         shell: bash
         env:
           JUDGE_URL: ${{ vars.JUDGE_URL }}
@@ -185,9 +191,11 @@ jobs:
           set -euo pipefail
           function_url=$(jq -er --arg stack "Thetis-$THETIS_CDK_INSTANCE-Web" '.[$stack].FunctionUrl' "$RUNNER_TEMP/cdk-outputs.json")
           # The function URL is uncached, so this reads what was just deployed.
-          page=$(curl --retry 3 --retry-all-errors -fsS "${function_url%/}/run")
-          state=$(grep -oE 'data-state="[a-z]+"' <<<"$page" | head -n 1 | cut -d '"' -f 2 || true)
-          steps=$(grep -oE 'data-step-count="[0-9]+"' <<<"$page" | head -n 1 | cut -d '"' -f 2 || true)
+          page=$(curl --retry 3 --retry-all-errors --max-time 30 -fsS "${function_url%/}/run")
+          # The attributes live on the <main> tag; read them from it alone.
+          main_tag=$(grep -oE '<main[^>]*>' <<<"$page" | head -n 1 || true)
+          state=$(grep -oE 'data-state="[a-z_]+"' <<<"$main_tag" | head -n 1 | cut -d '"' -f 2 || true)
+          steps=$(grep -oE 'data-step-count="[0-9]+"' <<<"$main_tag" | head -n 1 | cut -d '"' -f 2 || true)
           echo "data-state=$state data-step-count=$steps"
           if [[ "$state" != "loaded" && "$state" != "indexing" ]]; then
             echo "::error::/run answered data-state \"$state\", expected loaded or indexing."
@@ -201,19 +209,21 @@ jobs:
             echo "::error::JUDGE_URL is not set."
             exit 1
           fi
-          curl --retry 3 --retry-all-errors -fsS -o /dev/null "$JUDGE_URL"
+          curl --retry 3 --retry-all-errors --max-time 30 -fsS -o /dev/null "$JUDGE_URL"
 
       # The release role holds no ECS permission; the CDK lookup role is read-only.
       - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         with:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/cdk-hnb659fds-lookup-role-${{ vars.AWS_ACCOUNT_ID }}-${{ vars.AWS_REGION }}
           role-chaining: true
+          # The release role may assume roles but not tag sessions.
+          role-skip-session-tagging: true
           aws-region: ${{ vars.AWS_REGION }}
           allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
 
       - name: Smoke-check the worker
-        if: steps.changes.outputs.deploy == 'true'
+        if: steps.tip.outputs.deploy == 'true'
         shell: bash
         run: |
           set -euo pipefail

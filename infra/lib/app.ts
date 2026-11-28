@@ -45,6 +45,11 @@ export function createStacks(app: App, options: CreateStacksOptions = {}) {
     (value) => RegionInfo.get(value).partition === "aws",
     "a known AWS commercial region",
   );
+  if (judge && region !== "us-east-1") {
+    throw new Error(
+      'Invalid CDK context "region" for profile judge: expected us-east-1, the only region where the CloudFront 5xxErrorRate alarm reports',
+    );
+  }
   const availabilityZones = required(
     app,
     "availabilityZones",

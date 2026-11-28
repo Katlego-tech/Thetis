@@ -592,6 +592,9 @@ describe("synthesized deployment", () => {
 
 const judgeContext = {
   ...valid,
+  // CloudFront publishes its metrics in us-east-1 only, so the judge profile deploys there.
+  region: "us-east-1",
+  availabilityZones: "us-east-1a,us-east-1b",
   profile: "judge",
   // A fixture key in the publishable format; the hosted key arrives as context at deploy.
   supabaseAnonKey: "sb_publishable_fixture",
@@ -654,6 +657,15 @@ describe("judge profile", () => {
     // A JWT-shaped fixture (three dot-separated parts), not a real key.
     const jwtShaped = ["eyJfixture", "eyJfixture", "fixture"].join(".");
     expect(() => synth({ ...judgeContext, supabaseAnonKey: jwtShaped }, staged)).not.toThrow();
+  });
+
+  it("refuses a judge profile outside us-east-1 by naming the region", () => {
+    expect(() =>
+      synth(
+        { ...judgeContext, region: "af-south-1", availabilityZones: "af-south-1a,af-south-1b" },
+        staged,
+      ),
+    ).toThrow(/region.*us-east-1.*5xxErrorRate/);
   });
 
   it("refuses to synthesize the Web stack without the staged web build", { timeout: 30_000 }, () => {
@@ -845,9 +857,14 @@ describe("judge profile", () => {
       .map(({ Properties }) => Properties.MetricName)
       .sort();
     expect(names).toEqual(["5xxErrorRate", "IndexerHalted", "RunningTaskCount"]);
+    expect(stacks.ops?.region).toBe("us-east-1");
     ops.hasResourceProperties("AWS::CloudWatch::Alarm", {
       Namespace: "AWS/CloudFront",
       MetricName: "5xxErrorRate",
+      Dimensions: Match.arrayWith([
+        { Name: "DistributionId", Value: Match.anyValue() },
+        { Name: "Region", Value: "Global" },
+      ]),
       AlarmActions: [topic],
     });
   });

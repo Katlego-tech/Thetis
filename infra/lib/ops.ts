@@ -77,11 +77,13 @@ export class OpsStack extends Stack {
     }
 
     if (props.web) {
-      // CloudFront publishes this metric in us-east-1, the judge profile's region.
+      // CloudFront publishes this metric in us-east-1, the judge profile's region, with a Region
+      // dimension that is always Global; CDK's helper sets only DistributionId.
       const webAlarm = new Alarm(this, "web-5xx", {
         metric: props.web.distribution.metric5xxErrorRate({
           period: Duration.minutes(5),
           statistic: "Average",
+          dimensionsMap: { DistributionId: props.web.distribution.distributionId, Region: "Global" },
         }),
         threshold: 1,
         evaluationPeriods: 1,
