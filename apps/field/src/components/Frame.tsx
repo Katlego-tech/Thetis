@@ -99,11 +99,11 @@ export function TopBar(props: {
         >
           <Txt
             tone="railInk"
-            style={{ fontSize: 13, flexShrink: 1, color: busy ? "#6E777B" : undefined }}
+            style={{ fontSize: 13, flexShrink: 1, ...(busy ? { color: "#6E777B" } : null) }}
           >
             {organisation}
           </Txt>
-          <Txt tone="railInk" style={{ fontSize: 12, color: busy ? "#6E777B" : undefined }}>
+          <Txt tone="railInk" style={{ fontSize: 12, ...(busy ? { color: "#6E777B" } : null) }}>
             {"\u25BE"}
           </Txt>
         </Pressable>

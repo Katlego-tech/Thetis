@@ -166,13 +166,18 @@ const relay = new Proxy({} as Relay, {
 
 /** What Solflare did: insert a SetComputeUnitPrice (100,000 micro-lamports, no accounts) at
  * `at`, or replace the instruction there, then sign the altered message with the wallet. */
-async function walletAlters(issuedWire: string, at: number, replace: boolean): Promise<string> {
+async function walletAlters(
+  issuedWire: string,
+  at: number,
+  replace: boolean,
+  microLamports = 100_000n,
+): Promise<string> {
   const message = decodeMessage(issuedWire);
   const budget = message.staticAccounts.indexOf(COMPUTE_BUDGET as Address);
   expect(budget).toBeGreaterThanOrEqual(0);
   const data = new Uint8Array(9);
   data[0] = 3;
-  new DataView(data.buffer).setBigUint64(1, 100_000n, true);
+  new DataView(data.buffer).setBigUint64(1, microLamports, true);
   const instructions = [...message.instructions];
   instructions.splice(at, replace ? 1 : 0, { programAddressIndex: budget, data });
   const messageBytes = getCompiledTransactionMessageEncoder().encode({
@@ -214,22 +219,36 @@ describe("postTransaction refuses a wallet-altered message", () => {
     ).toBe("TRANSACTION_MISMATCH");
   });
 
-  it("a wallet that replaces or adds to the relay's price is TRANSACTION_MISMATCH", async () => {
+  it("a wallet that adds a second price, or raises the relay's above the cap, is TRANSACTION_MISMATCH", async () => {
     const priced = issued(commandInstructions(thetis(40), null), sponsor, [other]);
     expect(computeShape(priced.wire).prices).toHaveLength(1);
-    for (const [at, replace] of [
-      [1, true],
-      [2, false],
+    for (const [at, replace, microLamports] of [
+      [2, false, 100_000n],
+      [1, true, 200_001n],
     ] as const) {
-      const altered = await walletAlters(priced.wire, at, replace);
+      const altered = await walletAlters(priced.wire, at, replace, microLamports);
       expect(
         await codeOf(
           postTransaction(relay, pendingCaller(priced.wire), COMMAND_ID, {
             transactionBase64: altered,
           }),
         ),
-        `at ${at} replace ${replace}`,
       ).toBe("TRANSACTION_MISMATCH");
+    }
+  });
+
+  // 29 Nov: Solflare kept the relay's price instruction and rewrote 1 micro-lamport to 100,000.
+  it("a wallet that only raises the relay's price within the cap is not a mismatch", async () => {
+    const priced = issued(commandInstructions(thetis(40), null), sponsor, [other]);
+    for (const microLamports of [100_000n, 200_000n]) {
+      const altered = await walletAlters(priced.wire, 1, true, microLamports);
+      expect(
+        await codeOf(
+          postTransaction(relay, pendingCaller(priced.wire), COMMAND_ID, {
+            transactionBase64: altered,
+          }),
+        ),
+      ).not.toBe("TRANSACTION_MISMATCH");
     }
   });
 });

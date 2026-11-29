@@ -15,7 +15,8 @@ export function keepLocalCopy(
   const directory = draftDirectory(draftId);
   if (!directory.exists) directory.create({ intermediates: true });
   const target = new File(directory, `${localId}.${extension}`);
-  new File(sourceUri).copy(target);
+  // copySync: in expo-file-system 58 copy() returns a promise, and the size is read right after.
+  new File(sourceUri).copySync(target);
   return target.uri;
 }
 

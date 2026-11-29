@@ -163,6 +163,18 @@ function jsonObject(value: unknown, path: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** The API sends `validUntil` as an ISO instant on a whole second (services/api views.ts `iso`);
+ * the app keeps it as unix seconds in decimal, which the signed text is checked against. */
+function unixSeconds(value: unknown, path: string): string {
+  const text = string(value, path);
+  if (DECIMAL.test(text)) return text;
+  const ms = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.000)?Z$/.test(text)
+    ? Date.parse(text)
+    : Number.NaN;
+  if (!Number.isSafeInteger(ms) || ms < 0) throw new ShapeError(path, "wrong shape");
+  return String(ms / 1000);
+}
+
 function readText(value: unknown): CommandText {
   const t = record(value, "text", [
     "version",
@@ -175,7 +187,7 @@ function readText(value: unknown): CommandText {
     version: count(t.version, "text.version"),
     messageBase64: string(t.messageBase64, "text.messageBase64", /^[A-Za-z0-9+/]*={0,2}$/),
     messageSha256: string(t.messageSha256, "text.messageSha256", HEX64),
-    validUntil: string(t.validUntil, "text.validUntil", DECIMAL),
+    validUntil: unixSeconds(t.validUntil, "text.validUntil"),
     validUntilText: string(t.validUntilText, "text.validUntilText"),
   };
 }

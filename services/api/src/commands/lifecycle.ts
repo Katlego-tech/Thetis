@@ -29,6 +29,7 @@ import {
   commandInstructions,
   compileCommandWire,
   decodeWire,
+  differsOnlyInComputePrice,
   MAX_TRANSACTION_BYTES,
   measureCommand,
   tableCandidates,
@@ -517,15 +518,23 @@ function failure(
   const thetisIndex = row.transaction_base64
     ? thetisInstructionIndex(row.transaction_base64)
     : null;
-  const instruction = (failed as { InstructionError?: [number, unknown] })?.InstructionError;
+  // The RPC client decodes the index and the custom code as bigint; older shapes use number.
+  const whole = (value: unknown): number | null =>
+    typeof value === "number" || typeof value === "bigint" ? Number(value) : null;
+  const instruction = (failed as { InstructionError?: [unknown, unknown] })?.InstructionError;
   if (instruction) {
     const [index, inner] = instruction;
-    const custom = (inner as { Custom?: number } | null)?.Custom;
-    if (thetisIndex !== null && index === thetisIndex && typeof custom === "number") {
+    const custom = whole((inner as { Custom?: unknown } | null)?.Custom);
+    if (thetisIndex !== null && whole(index) === thetisIndex && custom !== null) {
       return { error_code: errorName(custom), error_detail: null };
     }
   }
-  return { error_code: "TransactionError", error_detail: JSON.stringify(failed) };
+  return {
+    error_code: "TransactionError",
+    error_detail: JSON.stringify(failed, (_, value) =>
+      typeof value === "bigint" ? value.toString() : value,
+    ),
+  };
 }
 
 async function transition(context: Caller, row: CommandRow, patch: Partial<CommandRow>) {
@@ -1104,8 +1113,15 @@ export async function postTransaction(
   }
   const messageBytes = new Uint8Array(transaction.messageBytes);
   const pending = new Uint8Array(getBase64Encoder().encode(row.pending_message_base64));
-  if (!Buffer.from(messageBytes).equals(Buffer.from(pending)))
+  // A wallet may raise the compute price of the issued transaction and nothing else; the
+  // wallet's signature below is then checked over the message it returned.
+  if (
+    !Buffer.from(messageBytes).equals(Buffer.from(pending)) &&
+    !differsOnlyInComputePrice(pending, messageBytes)
+  ) {
+    console.warn("TRANSACTION_MISMATCH: the returned message differs from the issued one", { id });
     throw new RelayError("TRANSACTION_MISMATCH");
+  }
   const sponsor = await relay.sponsor.address();
   const walletSignature = transaction.signatures[row.pending_wallet as Address];
   if (
@@ -1117,6 +1133,7 @@ export async function postTransaction(
     ) ||
     transaction.signatures[sponsor] !== null
   ) {
+    console.warn("TRANSACTION_MISMATCH: the wallet signature is missing or wrong", { id });
     throw new RelayError("TRANSACTION_MISMATCH");
   }
   if ((await relay.chain.blockHeight()) > BigInt(row.pending_last_valid_block_height as string)) {
