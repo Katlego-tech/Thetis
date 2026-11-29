@@ -224,7 +224,7 @@ describe("postTransaction refuses a wallet-altered message", () => {
     expect(computeShape(priced.wire).prices).toHaveLength(1);
     for (const [at, replace, microLamports] of [
       [2, false, 100_000n],
-      [1, true, 1_000_001n],
+      [1, true, 200_001n],
     ] as const) {
       const altered = await walletAlters(priced.wire, at, replace, microLamports);
       expect(
@@ -240,7 +240,7 @@ describe("postTransaction refuses a wallet-altered message", () => {
   // 29 Nov: Solflare kept the relay's price instruction and rewrote 1 micro-lamport to 100,000.
   it("a wallet that only raises the relay's price within the cap is not a mismatch", async () => {
     const priced = issued(commandInstructions(thetis(40), null), sponsor, [other]);
-    for (const microLamports of [100_000n, 1_000_000n]) {
+    for (const microLamports of [100_000n, 200_000n]) {
       const altered = await walletAlters(priced.wire, 1, true, microLamports);
       expect(
         await codeOf(

@@ -475,11 +475,11 @@ describe("sponsor allowlist", () => {
     refused(wire([limit(), price(), price(), thetis("close_loan")]), /instructions/);
     refused(wire([limit(), price(), price(100_000n), ed25519(), thetis("pledge")]), /instructions/);
     // Above the cap.
-    refused(wire([limit(), price(1_000_001n), thetis("close_loan")]), /price/);
-    refused(wire([limit(), price(1_000_001n), ed25519(), thetis("pledge")]), /price/);
+    refused(wire([limit(), price(200_001n), thetis("close_loan")]), /price/);
+    refused(wire([limit(), price(200_001n), ed25519(), thetis("pledge")]), /price/);
     // A wallet-raised price within the cap (29 Nov: Solflare rewrote 1 to 100,000).
     expect(() =>
-      checkSponsorTransaction(wire([limit(), price(100_000n), thetis("close_loan")]), context),
+      checkSponsorTransaction(wire([limit(), price(200_000n), thetis("close_loan")]), context),
     ).not.toThrow();
     // Out of position.
     refused(wire([price(), thetis("close_loan")]), /compute/);

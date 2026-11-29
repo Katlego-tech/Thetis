@@ -34,8 +34,8 @@ export const COMPUTE_UNITS = 400_000;
 export const COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 1n;
 /** The highest compute price a wallet may put in place of the issued one (29 Nov: Solflare kept
  * the instruction and rewrote 1 micro-lamport to 100,000). At 400,000 units the cap adds at most
- * 400 lamports to the fee the sponsor pays. The sponsor's allowlist holds the same cap. */
-export const MAX_WALLET_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 1_000_000n;
+ * 80,000 lamports to the fee the sponsor pays. The sponsor's allowlist holds the same cap. */
+export const MAX_WALLET_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 200_000n;
 const COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111" as Address;
 const ED25519 = "Ed25519SigVerify111111111111111111111111111" as Address;
 

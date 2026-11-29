@@ -48,19 +48,23 @@ const LOOKUP_TABLE_PROGRAM = "AddressLookupTab1e1111111111111111111111111";
 const THETIS_PROGRAM = "jGJpdjtoDUtXMjvc4UaEi1mBeFZKqVfe9jL8ireHMs3";
 
 /** Waits before the second and third attempt. A public RPC answers 429 in bursts that pass in a
- * second or two; one refused read should not fail a command a person is waiting on. */
+ * second or two; one refused read should not fail a command a person is waiting on. Only a 429 or
+ * a 5xx answer is tried again: a timeout or any other error fails at once, so one call stays
+ * within the timeout plus two seconds. */
 const RETRY_WAITS_MS = [500, 1_500];
+const TRANSIENT = /HTTP error \((429|5\d\d)\)/;
 
 async function guarded<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await read(AbortSignal.timeout(TIMEOUT_MS));
     } catch (error) {
-      const wait = RETRY_WAITS_MS[attempt];
+      const message = error instanceof Error ? error.message : String(error);
+      const wait = TRANSIENT.test(message) ? RETRY_WAITS_MS[attempt] : undefined;
       console.warn("RPC call failed", {
         attempt: attempt + 1,
         retrying: wait !== undefined,
-        message: error instanceof Error ? error.message.slice(0, 160) : String(error),
+        message: message.replace(/https?:\/\/\S+/g, "<url>").slice(0, 160),
       });
       if (wait === undefined) throw new ChainUnavailableError(error);
       await new Promise((resolve) => setTimeout(resolve, wait));

@@ -34,9 +34,9 @@ const SYSTEM = "11111111111111111111111111111111";
 const MAX_COMPUTE_UNITS = 400_000;
 /** The relay sets a 1 micro-lamport price right after the limit when the transaction fits. None
  * stays allowed: the widest shapes go without it. A wallet may raise the price (29 Nov: Solflare
- * rewrote it to 100,000), so the cap is 1,000,000 micro-lamports: at 400,000 units that is at most
- * 400 lamports on top of the base fee. The relay accepts the same cap. */
-const MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 1_000_000n;
+ * rewrote it to 100,000), so the cap is 200,000 micro-lamports: at 400,000 units that is at most
+ * 80,000 lamports on top of the 5,000 base fee. The relay accepts the same cap. */
+const MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 200_000n;
 
 /** The 14 Phase 2 instructions and the field kinds' (field-app.md §6.3), from packages/contracts/idl/thetis.json (checked by the tests):
  * the discriminator, the number of IDL accounts, the index of `protocol` and the slots named
@@ -311,7 +311,7 @@ export function checkSponsorTransaction(wireBase64: string, context: SponsorCont
         true,
       ) > MAX_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS
     ) {
-      refuse("the compute price is above 1,000,000 micro-lamports");
+      refuse("the compute price is above 200,000 micro-lamports");
     }
     if ((rest[0]?.accountIndices ?? []).length !== 0) refuse("the compute price names accounts");
     thetisAt = 2;
