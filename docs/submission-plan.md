@@ -128,7 +128,7 @@ The rule behind every step: a first-pass grader only scores what it can find on 
 - [ ] Click every explorer link.
 - [ ] Run the README's setup commands on a fresh clone.
 - [ ] Confirm the secret scan is green on `main`.
-- [ ] Confirm the video link is public.
+- [x] The video link is public (checked 29 November): https://youtu.be/FxBp6KMzlnQ, 2:36.
 - [ ] Submit with at least two hours to spare.
 - [ ] Screenshot the confirmation.
 
