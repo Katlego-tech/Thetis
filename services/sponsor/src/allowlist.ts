@@ -200,6 +200,33 @@ const SPONSORED: readonly {
     sponsorSlots: [1],
     maxAccounts: 13,
   },
+  // Shipping (program-custody.md §12): the custodian's wallet signs attest_document and the sponsor
+  // pays as `payer` (slot 5, never `wallet` at 4); prepare_shipment is the owner's signed text with
+  // the sponsor as `sponsor`; register_batch is the relay's own, the sponsor its only signer.
+  {
+    name: "attest_document",
+    discriminator: [138, 67, 39, 48, 201, 182, 109, 122],
+    accounts: 7,
+    protocol: 0,
+    sponsorSlots: [5],
+    maxAccounts: 7,
+  },
+  {
+    name: "prepare_shipment",
+    discriminator: [121, 18, 78, 214, 101, 13, 96, 193],
+    accounts: 14,
+    protocol: 1,
+    sponsorSlots: [0],
+    maxAccounts: 14,
+  },
+  {
+    name: "register_batch",
+    discriminator: [255, 186, 59, 153, 95, 233, 143, 171],
+    accounts: 5,
+    protocol: 1,
+    sponsorSlots: [0],
+    maxAccounts: 5,
+  },
 ];
 
 export const SPONSORED_INSTRUCTIONS = SPONSORED;
