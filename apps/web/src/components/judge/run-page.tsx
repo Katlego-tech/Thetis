@@ -35,10 +35,9 @@ export function RunHeader({ view }: { view: ConfiguredJudgeView | null }) {
         <p>
           Thetis keeps the custody, locks and releases of a mineral lot on a Solana program, so an
           exporter, a custodian, a haulier, a port terminal and a lender all read the same record.
-          This page lists every transaction of one rehearsal run on devnet, from the custodian
-          issuing lot CR-0001 to the terminal loading it, in the order the chain confirmed them.
-          Each step links to its transaction on the Solana explorer, where you can check who signed
-          it.
+          This page lists every transaction of one rehearsal run on devnet, starting with the
+          custodian issuing lot CR-0001, in the order the chain confirmed them. Each step links to
+          its transaction on the Solana explorer, where you can check who signed it.
         </p>
       </div>
       {view ? (

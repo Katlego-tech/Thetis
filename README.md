@@ -8,9 +8,9 @@ Thetis is a shared record, on Solana, of who holds a lot of export minerals and 
 
 ### In 30 seconds
 
-- **What:** a custodian records a lot of chrome ore and signs it onto devnet. A lender locks it as collateral and records an advance. Each handover on the road is signed by both the party giving and the party receiving. A buyer's release happens only after the lender confirms payment.
-- **The new part: refusals enforced by the program.** A second lender asking to pledge units that are already pledged is refused (`InsufficientAvailable`). A driver whose wallet holds no authority for the receiving organisation cannot sign a handover. The same intake ticket cannot issue a second lot. These are program checks, not app checks.
-- **See it:** the program is live on devnet at [`jGJpdjtoDUtXMjvc4UaEi1mBeFZKqVfe9jL8ireHMs3`](https://explorer.solana.com/address/jGJpdjtoDUtXMjvc4UaEi1mBeFZKqVfe9jL8ireHMs3?cluster=devnet), with its [seed transactions](#seed-transactions) below. The web app and the Android field app run from this repository ([Run it](#run-it)).
+- **What:** a custodian records a lot of chrome ore and signs it onto devnet. A lender locks it as collateral and records an advance. A buyer's release happens only after the lender confirms payment. Each handover on the road needs both the party giving and the party receiving to sign; the program enforces that and its tests prove it, but handovers have not yet run on devnet (see Limits).
+- **The new part: refusals enforced by the program.** A second lender asking to pledge units that are already pledged is refused (`InsufficientAvailable`). The same intake ticket cannot issue a second lot. Both of those were refused on devnet in run `fiat-demo-run-04` (29 Nov 2026). A driver whose wallet holds no authority for the receiving organisation cannot sign a handover; that refusal is proved in the program tests, not yet on devnet. These are program checks, not app checks.
+- **See it:** [one run on devnet, as the chain recorded it](https://d1fqkhr51cjgqp.cloudfront.net/run): a public, read-only page listing every transaction of run `fiat-demo-run-04`, each linked to the Solana explorer. The program is live on devnet at [`jGJpdjtoDUtXMjvc4UaEi1mBeFZKqVfe9jL8ireHMs3`](https://explorer.solana.com/address/jGJpdjtoDUtXMjvc4UaEi1mBeFZKqVfe9jL8ireHMs3?cluster=devnet), with its [seed transactions](#seed-transactions) below. The web app and the Android field app run from this repository ([Run it](#run-it)).
 
 ## The problem
 
@@ -18,7 +18,7 @@ Lenders do put goods in transit into borrowing bases, but keep that share "typic
 
 ## What it does
 
-The organisations and figures below are synthetic. Each step says what a party does and what the program enforces.
+The organisations and figures below are synthetic. Each step says what a party does and what the program enforces. Steps 1, 2, 3, 8 and 10 ran on devnet in `fiat-demo-run-04` (29 Nov 2026: 27 transactions, 27 confirmed). Steps 4 to 7 and 9 are built in the program, relay and both apps and pass their tests, but have not yet run on devnet: no command yet sends `prepare_shipment` or `register_batch`, so no batch exists to hand over.
 
 1. The custodian records lot CR-0001 (5,000 t of chrome, intake ticket WB2611-0042, three files) and signs the issue.
 2. The exporter pledges the lot to a lender. The lender locks it as collateral and records an advance of USD600,000. Settlement is a lender-attested "test bank confirmation"; no money moves.
@@ -56,15 +56,16 @@ The organisations and figures below are synthetic. Each step says what a party d
 | Web app | `apps/web` | Next.js. Work queue, exceptions, lot dossier, lender actions, release, loading, and voice navigation with a typed fallback. |
 | Field app | `apps/field` | Expo, Android. Sign in, wallet, intake and issue, handover, border observation, loading. |
 | Data layer | `supabase/` | Invitation-only membership, access rules scoped by membership and per-document grants, write-once private originals whose fingerprint only the server sets, one-time wallet-link challenges and an audit log. Proved by 493 database assertions (pgTAP) in CI. |
-| AWS infrastructure | `infra` | CDK definitions for the API, fee sponsor and worker. **Not deployed.** |
+| AWS infrastructure | `infra` | CDK definitions for the API, fee sponsor and worker. Deployed in `us-east-1`: the indexer worker and the public run page. The API and the fee sponsor are **not deployed**. |
 | Spikes | `programs/receipt-spike`, `programs/signing-spike`, `apps/signing-spike` | Phase-0 proofs behind ADRs; not part of the product. |
 
 ## Limits
 
 - Devnet only. Every organisation, lot, quantity and amount is synthetic and labelled so.
 - Settlement is a lender-attested test bank confirmation. No money moves. The `token-simulation` instance uses a Thetis-minted test token with no value, never labelled as Circle's USDC.
-- There is no hosted demo yet: the web app, the API, the indexer and the database run locally against devnet. The AWS definitions in `infra` are not deployed.
-- This README links the deployment and seed transactions. It does not yet list the transactions of a start-to-finish run.
+- The hosted page is read only: [the run page](https://d1fqkhr51cjgqp.cloudfront.net/run) and the indexer behind it. The working screens, the API and the fee sponsor run locally against devnet and are not hosted, so nobody can sign in or send a command from the hosted site.
+- Custody steps (handover, refused driver, border observation, arrival, loading) have not yet run on devnet. Run `fiat-demo-run-04` covers issue, valuation, pledge, advance, the refused second pledge, the payment-confirmed release and the refused duplicate intake.
+- There is no downloadable Android build. The field app runs from this repository against a locally run API and fee sponsor, which are not hosted.
 - The program is upgradeable by a single devnet key held by the team.
 - No security audit, no legal opinion and no customer validation.
 - Thetis checks only pledges registered in Thetis.
