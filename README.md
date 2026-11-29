@@ -71,6 +71,22 @@ The organisations and figures below are synthetic. Each step says what a party d
 - No security audit, no legal opinion and no customer validation.
 - Thetis checks only pledges registered in Thetis.
 
+## What comes next
+
+Phases 0 to 4 are what this repository contains: lot records, locks and settlement, custody and exits, the apps and the demo. The nearest step is to finish phase 3 on devnet: [#110](https://github.com/Katlego-tech/Thetis/pull/110) adds the commands that prepare a shipment and register its batch, which the handover, border, arrival and loading steps need before they can run there.
+
+Phases 5 to 9 are planned and not built. Nothing below exists in the product today. The full table, with the evidence each phase must produce before it counts as done, is in [Build and verification](docs/build.md).
+
+| Phase | What it adds | How it changes the product |
+|---|---|---|
+| 5. Hardening | Document allowances tied to a policy version, route changes, disputes, an order for payouts, and tools to correct a record. | Today Thetis handles the journey that goes to plan. With this it handles the one that does not: a truck is diverted, a shortfall is disputed, a payment was recorded wrongly. Each is corrected by a new signed record, never by editing an old one, so a lender can rely on the record when the parties disagree. |
+| 6. Interchangeable stock | Stock held by grade, not only by lot: merging on arrival with its lineage kept, withdrawals that take the oldest expiry first, and splitting for loading. | A pledge stops depending on one physical pile. A lender holds a claim on a quantity of a grade at a site, and that claim survives the terminal blending lots, with mass, claims and debt conserved at each step. It is needed only where a port cannot keep lots apart; that is a question for the first pilot site. |
+| 7. Report and evidence versions | A revision history for every dossier: the sources behind each version, fixed copies, and a label when a report is out of date. | A lender or auditor can ask what was known about a lot on a given date and get that exact version, not today's. New evidence makes a new version, and a credit decision can cite the one it was made on. |
+| 8. Document reading | Reading assay certificates, weighbridge tickets, origin and transport documents into a dossier that a person reviews, with jobs kept inside fixed limits. | Less typing at the stockyard, and a changed weighbridge ticket is flagged for review where today only a repeated one is refused. People still sign: an uncertain or hostile document cannot attest anything or change a value. |
+| 9. Arrival estimates | Observations at each stage, baselines from past journeys, an estimate given as a range, and handling for late or missing events. | Lender, buyer and terminal see when a lot should reach port, with an honest range and a note when the data is stale. A late truck becomes a visible exception early, and loading and payment can be planned around it. |
+
+The order is deliberate. Phase 5 comes first because a record that parties rely on has to survive a dispute before it grows. Phases 6 and 7 widen what the record can describe and how long it stays trustworthy. Phases 8 and 9 make it cheaper to feed and more useful to read, and neither may ever sign for a person.
+
 ## Run it
 
 Toolchain: Node 24 LTS with pnpm 11, TypeScript 7.0.2, Vitest 5.1.0 and Biome 2.6.4; Rust 1.89.0 (pinned in `rust-toolchain.toml`), Solana 3.1.10 and Anchor 1.2.2; AWS CDK 2.275.0 (library) and 2.1147.0 (command-line tool).
