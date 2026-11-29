@@ -16,6 +16,7 @@ import {
   FinancialResults,
   ReleaseTable,
 } from "./record-tables";
+import { ShipmentSection } from "./shipment-section";
 
 const tabs = [
   { id: "overview", label: "Overview" },
@@ -137,7 +138,12 @@ export function LotDossier({
             <ReleaseTable releases={financial.lot.releases} context={context} />
           </>
         ))}
-      {activeTab === "custody" && <CustodyEvents events={lot.custodyTimeline} />}
+      {activeTab === "custody" && (
+        <>
+          {source === "live" && <ShipmentSection lot={lot} context={context} actions={actions} />}
+          <CustodyEvents events={lot.custodyTimeline} />
+        </>
+      )}
       {activeTab === "activity" && <CustodyEvents events={lot.custodyTimeline} activity />}
     </>
   );

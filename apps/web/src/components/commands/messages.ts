@@ -50,6 +50,12 @@ export const apiMessages: Record<ApiErrorCode | "NETWORK", string> = {
   LOADING_SUPERSEDED:
     "The position changed after this loading intent was created. Create a new loading intent.",
   LOAN_UNDER_EXCEPTION: "A payment correction is open on this loan, so it can't accept a loading.",
+  LOT_NOT_STORED: "The lot is not stored and unrestricted at its site, so it can't ship.",
+  OVER_CAPACITY: "The destination site has no room for the whole lot.",
+  DEPARTURE_DOCUMENT_MISSING:
+    "The lot has no valid departure document. Its custodian attests one first.",
+  BATCH_EXISTS:
+    "That vehicle and consignment note are already registered. Use the trip's own consignment note.",
   NETWORK: "Thetis could not reach its API. Nothing was changed.",
 };
 
@@ -109,6 +115,10 @@ export function commandFailureMessage(
     if (result.code === "VALIDATION" && result.detail === "args.loan")
       return `${loan} has no lock on the position this intent loads, so it has nothing to accept. ${sent}`;
   }
+  if (kind === "attest_departure" && result.code === "EVIDENCE_INVALID")
+    return `The release note is not stored for this lot. Upload it again. ${sent}`;
+  if (kind === "prepare_shipment" && result.code === "DEPARTURE_DOCUMENT_MISSING")
+    return `This lot has no valid departure document yet. ${names.owner ?? "The lot's custodian"} attests the release note first, on this lot's Custody tab. ${sent}`;
   if (kind === "create_loading_intent" && result.code === "EVIDENCE_INVALID")
     return `The loading document is not stored for this lot. Upload it again. ${sent}`;
   return failureMessage(result);
