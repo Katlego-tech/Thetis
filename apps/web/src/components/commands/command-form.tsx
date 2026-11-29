@@ -16,6 +16,7 @@ import {
   bankFileProblem,
   bankUploadFailed,
   loadingUploadFailed,
+  releaseNoteUploadFailed,
   uploadEvidenceFile,
 } from "./bank-upload";
 import { browserSession, commandFailureMessage, type FailureNames } from "./messages";
@@ -55,7 +56,7 @@ export type CommandFormProps = {
     label: string;
     ownerOrganisationId: string;
     lotId: string;
-    purpose?: "bank" | "loading";
+    purpose?: "bank" | "loading" | "transport";
     subjectRef?: string;
     hint?: string;
   };
@@ -173,17 +174,23 @@ export function CommandForm({
       }
       const commandArgs = { ...args, ...parsed };
       if (upload && file) {
-        const loading = upload.purpose === "loading";
+        const loading = upload.purpose === "loading" || upload.purpose === "transport";
         const versionId = await uploadEvidenceFile({
           file,
           ownerOrganisationId: upload.ownerOrganisationId,
-          purpose: loading ? "loading" : "bank",
+          purpose: upload.purpose ?? "bank",
           subjectRef: upload.subjectRef ?? upload.lotId,
           userId: session.userId,
           token: session.token,
         });
         if (versionId === null) {
-          setFailure(loading ? loadingUploadFailed : bankUploadFailed);
+          setFailure(
+            upload.purpose === "transport"
+              ? releaseNoteUploadFailed
+              : loading
+                ? loadingUploadFailed
+                : bankUploadFailed,
+          );
           return;
         }
         commandArgs.evidenceVersionId = versionId;
@@ -256,7 +263,7 @@ export function CommandForm({
           )}
           {(fields.length > 0 || upload) && (
             <div className="form-fields">
-              {upload?.purpose === "loading" && fileField}
+              {(upload?.purpose === "loading" || upload?.purpose === "transport") && fileField}
               {fields.map((field) => {
                 const inputId = `${id}-${field.name}`;
                 const problem = invalid[field.name];
@@ -318,7 +325,7 @@ export function CommandForm({
                   </div>
                 );
               })}
-              {upload && upload.purpose !== "loading" && fileField}
+              {upload && (upload.purpose ?? "bank") === "bank" && fileField}
             </div>
           )}
           {foot && <p className="form-hint">{foot}</p>}

@@ -76,6 +76,9 @@ const SPONSORED_NAMES = [
   "create_loading_intent",
   "record_loading",
   "accept_loading",
+  "attest_document",
+  "prepare_shipment",
+  "register_batch",
 ];
 const TEXT_SIGNED = new Set([
   "pledge",
@@ -88,6 +91,7 @@ const TEXT_SIGNED = new Set([
   "record_observation",
   "create_loading_intent",
   "record_loading",
+  "prepare_shipment",
 ]);
 const ED25519 = "Ed25519SigVerify111111111111111111111111111" as Address;
 const SYSTEM = "11111111111111111111111111111111" as Address;
@@ -383,6 +387,40 @@ describe("sponsor allowlist", () => {
     refused(wire([limit(), thetis("accept_loading", { sponsorAt: "acceptance" })]), /sponsor/);
     refused(wire([limit(), thetis("accept_loading", { extra: [filler] })]), /too many accounts/);
     refused(wire([limit(), thetis("accept_loading", { drop: 1 })]), /too few accounts/);
+  });
+
+  it("signs the shipping kinds with the sponsor only at its payer or sponsor slot and exactly their accounts (program-custody.md §12)", () => {
+    for (const [name, accounts, protocolAt, slot, text] of [
+      ["attest_document", 7, 0, 5, false],
+      ["prepare_shipment", 14, 1, 0, true],
+      ["register_batch", 5, 1, 0, false],
+    ] as const) {
+      const shape = SPONSORED_INSTRUCTIONS.find((entry) => entry.name === name);
+      expect(shape, name).toMatchObject({
+        accounts,
+        protocol: protocolAt,
+        sponsorSlots: [slot],
+        maxAccounts: accounts,
+      });
+      const body = (options = {}) =>
+        text ? [limit(), ed25519(), thetis(name, options)] : [limit(), thetis(name, options)];
+      expect(() => checkSponsorTransaction(wire(body()), context), name).not.toThrow();
+      refused(wire(body({ extra: [filler] })), /too many accounts/);
+      refused(wire(body({ drop: 1 })), /too few accounts/);
+      refused(wire(body({ protocol: otherProtocol })), /protocol/);
+    }
+    // The sponsor may never be the attesting wallet, nor the shipment or the batch it creates.
+    refused(wire([limit(), thetis("attest_document", { sponsorAt: "wallet" })]), /sponsor/);
+    refused(
+      wire([limit(), ed25519(), thetis("prepare_shipment", { sponsorAt: "shipment" })]),
+      /sponsor/,
+    );
+    refused(wire([limit(), thetis("register_batch", { sponsorAt: "batch" })]), /sponsor/);
+    // Two shipping instructions in one transaction are still refused.
+    refused(wire([limit(), thetis("register_batch"), thetis("register_batch")]));
+    // Other Phase 3 instructions stay unsponsored.
+    refused(wire([limit(), ed25519(), thetis("cancel_shipment")]), /not a sponsored command/);
+    refused(wire([limit(), thetis("revoke_document")]), /not a sponsored command/);
   });
 
   it("refuses a protocol through the table, foreign lookup-table authorities, another table, an Ed25519 instruction with accounts, a compute price, a trailing instruction and short lookup-table data", () => {

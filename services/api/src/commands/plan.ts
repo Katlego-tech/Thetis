@@ -39,6 +39,7 @@ import {
   type Facility,
   findAcceptancePda,
   findAuthorityPda,
+  findBatchPda,
   findFacilityPda,
   findHandoverPda,
   findIntakePda,
@@ -54,8 +55,10 @@ import {
   findPoolPda,
   findPositionPda,
   findSharePda,
+  findShipmentPda,
   findVaultAuthorityPda,
   getAcceptLoadingInstruction,
+  getAttestDocumentInstruction,
   getBorrowInstruction,
   getCloseLoanInstruction,
   getConfirmPaymentInstruction,
@@ -70,6 +73,7 @@ import {
   getLockAllocationSize,
   getOpenFacilityInstruction,
   getPledgeInstruction,
+  getPrepareShipmentInstruction,
   getRecordAdvanceInstruction,
   getRecordLoadingInstruction,
   getRecordObservationInstruction,
@@ -85,11 +89,13 @@ import {
   LoanStatus,
   type LockAllocation,
   LockControl,
+  LotState,
   type ManifestBatch,
   ObservationKind,
   type Organisation,
   PaymentPurpose,
   PaymentStatus,
+  Restriction,
   Role,
   SettlementMode,
   type Shipment,
@@ -99,6 +105,7 @@ import {
 import type { ChainPort } from "./chain.ts";
 import {
   advanceMessage,
+  batchLeaf,
   borrowMessage,
   buyPledgedMessage,
   correctionPaymentId,
@@ -110,12 +117,17 @@ import {
   handoverStage,
   intakeDigest,
   issueLotMessage,
+  loadDigest,
   loadingIntentMessage,
+  manifestDigest,
+  manifestRecord,
+  manifestTree,
   normaliseTicket,
   type ObservationKindName,
   observationMessage,
   paymentId,
   pledgeMessage,
+  prepareShipmentMessage,
   recordLoadingMessage,
   releaseIntentMessage,
   sourceDigest,
@@ -186,6 +198,7 @@ const SCOPES = {
   POOL: 1 << 8,
   SHIP: 1 << 9,
   LOAD: 1 << 12,
+  ATTEST_TRANSPORT: 1 << 14,
 } as const;
 type ScopeName = keyof typeof SCOPES;
 
@@ -229,7 +242,7 @@ export type ProgramSignerKey = "mintAuthority" | "vaultAuthority";
 
 /** The plan keys a kind may name in `tableCreated` (program-custody.md §4.6): typed as
  * `tableSigners` is. An `attest_shortfall` kind would add its Incident here. */
-export type CreatedPdaKey = "handover";
+export type CreatedPdaKey = "handover" | "shipment";
 
 const tx = (role: SignerRole, scope: ScopeName | null, preCheckAuthority = true): SignerSpec => ({
   role,
@@ -420,6 +433,27 @@ export const KIND_SPECS: Record<CommandKind, KindSpec> = {
     trailingEvent: "LoanHandedOff",
     textWindowSecs: CUSTODY_TEXT_WINDOW_SECS,
   },
+  // program-custody.md §12: the source custodian attests the lot's departure document. The
+  // program takes the issuer's wallet as a transaction signer; the sponsor pays as `payer`.
+  attest_departure: {
+    mode: "both",
+    args: ["lot", "evidenceVersionId", "validForDays"],
+    signers: [tx("custodian", "ATTEST_TRANSPORT")],
+    event: "DocumentAttested",
+    textWindowSecs: TEXT_WINDOW_SECS,
+  },
+  // §12: the owner prepares a one-batch shipment of the whole lot; after it confirms, the relay
+  // registers the batch itself (register_batch needs only a payer).
+  prepare_shipment: {
+    mode: "both",
+    args: ["lot", "destinationClass", "carrier", "vehicleId", "consignmentNote"],
+    signers: [text("owner", "SHIP")],
+    event: "ShipmentPrepared",
+    textWindowSecs: CUSTODY_TEXT_WINDOW_SECS,
+    // The Shipment PDA enters the table before the prepare is sent, as handover's record does
+    // (§4.6): the widest text fits only with it there.
+    tableCreated: ["shipment"],
+  },
 };
 
 /** The addresses of a kind's program-signer PDAs, read from its plan (fold 25). */
@@ -472,6 +506,17 @@ function isBase58Address(value: string): boolean {
   }
 }
 
+/** A weighbridge ticket or a load's vehicle and consignment note (program-custody.md §3): 1 to 64
+ * printable ASCII bytes, non-empty once normalised. */
+function consignmentId(v: string): boolean {
+  return (
+    Buffer.byteLength(v) >= 1 &&
+    Buffer.byteLength(v) <= 64 &&
+    /^[\x20-\x7e]*$/.test(v) &&
+    normaliseTicket(v) !== null
+  );
+}
+
 const ARG_RULES: Record<string, (value: string) => boolean> = {
   borrower: (v) => UUID.test(v),
   owner: (v) => UUID.test(v),
@@ -480,11 +525,11 @@ const ARG_RULES: Record<string, (value: string) => boolean> = {
   lotId: (v) => /^[A-Z0-9-]{1,16}$/.test(v),
   kind: (v) => v === "Border" || v === "Checkpoint",
   locationCode: (v) => /^[A-Z0-9-]{1,16}$/.test(v),
-  weighbridgeTicket: (v) =>
-    Buffer.byteLength(v) >= 1 &&
-    Buffer.byteLength(v) <= 64 &&
-    /^[\x20-\x7e]*$/.test(v) &&
-    normaliseTicket(v) !== null,
+  weighbridgeTicket: consignmentId,
+  vehicleId: consignmentId,
+  consignmentNote: consignmentId,
+  destinationClass: isBase58Address,
+  carrier: (v) => UUID.test(v),
   buyer: (v) => UUID.test(v),
   evidenceVersionId: (v) => UUID.test(v),
   facility: isBase58Address,
@@ -866,6 +911,70 @@ async function readOrigin(context: PrepareContext, subject: Uint8Array) {
   return best;
 }
 
+/** program-custody.md §12: every Departure attestation of this instance whose subject is the lot's
+ * address, revoked and expired ones included (the next version must be above all of them). */
+async function readDepartures(context: PrepareContext, lot: Address) {
+  const subject = new Uint8Array(getAddressEncoder().encode(lot));
+  const found = await context.reader.chain.programAccounts({
+    memcmp: { offset: DOCUMENT_SUBJECT_OFFSET, bytes: lot },
+    dataSize: DOCUMENT_ATTESTATION_SIZE,
+  });
+  const documents: { address: Address; document: DocumentAttestation }[] = [];
+  for (const account of found) {
+    if (account.programAddress !== THETIS_PROGRAM_ADDRESS) continue;
+    if (!Buffer.from(account.data.subarray(0, 8)).equals(DOCUMENT_DISCRIMINATOR)) continue;
+    let document: DocumentAttestation;
+    try {
+      document = decodeDocumentAttestation(account).data;
+    } catch {
+      continue;
+    }
+    if (
+      document.protocol !== context.protocol ||
+      document.kind !== DocumentKind.Departure ||
+      !Buffer.from(Uint8Array.from(document.subject)).equals(Buffer.from(subject))
+    ) {
+      continue;
+    }
+    documents.push({ address: account.address, document });
+  }
+  return documents;
+}
+
+type LotRead = {
+  lotId: string;
+  classPolicy: Address;
+  custodianClass: Address;
+  supplyKg: bigint;
+  state: LotState;
+  restriction: Restriction;
+  revision: bigint;
+};
+
+type ClassRead = {
+  custodian: Address;
+  classPolicy: Address;
+  siteCode: string;
+  approvedCapacityKg: bigint;
+  occupiedKg: bigint;
+  reservedInboundKg: bigint;
+};
+
+async function readClass(context: PrepareContext, role: string, address: Address) {
+  return (await context.reader.read(
+    role,
+    address,
+    decodeCustodianClass as never,
+    "CustodianClass",
+  )) as ClassRead;
+}
+
+function requireStored(lot: LotRead, lotAddress: Address) {
+  if (lot.state !== LotState.Stored || lot.restriction !== Restriction.Normal) {
+    throw new RelayError("LOT_NOT_STORED", `lot: ${lotAddress}`);
+  }
+}
+
 const BATCH_STAGES = ["AtSource", "InTransit", "Arrived"] as const;
 
 /** Chain roles that can hold OBSERVE (setup.rs role scopes): exactly the Checkpoint set. Any
@@ -953,6 +1062,241 @@ async function acceptanceOf(
 }
 
 const PREPARE: Record<CommandKind, Preparer> = {
+  /** program-custody.md §12: the lot's current custodian attests its departure document (the
+   * release note) at the next version, signed as a transaction by the custodian's wallet. */
+  async attest_departure(context) {
+    const { args } = context;
+    const lotAddress = args.lot as Address;
+    const lot = (await context.reader.read(
+      "lot",
+      lotAddress,
+      decodeLot as never,
+      "Lot",
+    )) as LotRead;
+    const site = await readClass(context, "custodianClass", lot.custodianClass);
+    requireInitiator(context, site.custodian);
+    requireStored(lot, lotAddress);
+    const custodian = context.initiator;
+    const digestHex = await context.evidenceDigest(args.evidenceVersionId as string, {
+      ownerOrgId: custodian.uuid,
+      purpose: "transport",
+      subject: { kind: "lot", ref: lotAddress },
+      detail: "departure document of this lot",
+    });
+    const existing = await readDepartures(context, lotAddress);
+    const version =
+      existing.reduce((high, { document }) => Math.max(high, document.version), 0) + 1;
+    const subject = new Uint8Array(getAddressEncoder().encode(lotAddress));
+    const versionBytes = new Uint8Array(4);
+    new DataView(versionBytes.buffer).setUint32(0, version, true);
+    const [document] = await getProgramDerivedAddress({
+      programAddress: THETIS_PROGRAM_ADDRESS,
+      seeds: [
+        "document",
+        getAddressEncoder().encode(context.protocol),
+        Uint8Array.of(DocumentKind.Departure),
+        subject,
+        versionBytes,
+      ],
+    });
+    const validUntilAt = context.chainTime + BigInt(args.validForDays as string) * DAY;
+    return {
+      plan: {
+        custodianOrg: custodian.address,
+        lot: lotAddress,
+        document,
+        version: String(version),
+        sha256: digestHex,
+        validUntil: String(validUntilAt),
+      },
+      fields: [
+        { label: "Lot", value: lot.lotId },
+        { label: "Document", value: `Departure v${version}` },
+        { label: "Issuer", value: custodian.name },
+        { label: "SHA-256", value: digestHex },
+        { label: "Site", value: site.siteCode },
+        { label: "Valid until", value: formatSast(validUntilAt) },
+      ],
+      text: null,
+      validUntil: null,
+      signers: stored("attest_departure", [custodian]),
+      lot: lotAddress,
+      facility: null,
+      loan: null,
+      intent: null,
+      payment: null,
+    };
+  },
+
+  /** §12: one batch, the whole lot, to another accredited site, carried by a Transporter. Every
+   * value but the vehicle and the consignment note is read from the chain. */
+  async prepare_shipment(context) {
+    const { args } = context;
+    const lotAddress = args.lot as Address;
+    const lot = (await context.reader.read(
+      "lot",
+      lotAddress,
+      decodeLot as never,
+      "Lot",
+    )) as LotRead;
+    const owner = context.initiator;
+    const [position] = await findPositionPda({ lot: lotAddress, owner: owner.address });
+    if (!(await context.reader.exists(position))) {
+      notAuthorised("the organisation holds no position in this lot");
+    }
+    const held = (await context.reader.read(
+      "position",
+      position,
+      decodePosition as never,
+      "Position",
+    )) as { quantityKg: bigint };
+    if (held.quantityKg !== lot.supplyKg) {
+      notAuthorised("only the holder of the whole lot ships it");
+    }
+    requireStored(lot, lotAddress);
+    const source = await readClass(context, "sourceClass", lot.custodianClass);
+    const destinationAddress = args.destinationClass as Address;
+    if (destinationAddress === lot.custodianClass) {
+      throw new RelayError("VALIDATION", "args.destinationClass is the lot's own site");
+    }
+    const destination = await readClass(context, "destinationClass", destinationAddress);
+    if (destination.classPolicy !== lot.classPolicy) {
+      throw new RelayError("VALIDATION", "args.destinationClass is under another class policy");
+    }
+    const destinationOrg = (await context.reader.read(
+      "destinationOrg",
+      destination.custodian,
+      decodeOrganisation as never,
+      "Organisation",
+    )) as Organisation;
+    const ownerOrg = (await context.reader.read(
+      "ownerOrg",
+      owner.address,
+      decodeOrganisation as never,
+      "Organisation",
+    )) as Organisation;
+    if (
+      destinationOrg.related.includes(owner.address) ||
+      ownerOrg.related.includes(destination.custodian)
+    ) {
+      throw new RelayError("VALIDATION", "args.destinationClass is held by a related organisation");
+    }
+    if (
+      destination.occupiedKg + destination.reservedInboundKg + lot.supplyKg >
+      destination.approvedCapacityKg
+    ) {
+      throw new RelayError("OVER_CAPACITY", `destination: ${destinationAddress}`);
+    }
+    const carrier = await context.reader.organisationByUuid("carrier", args.carrier as string);
+    if (carrier.role !== Role.Transporter) {
+      throw new RelayError("VALIDATION", "args.carrier is not a transporter");
+    }
+    // The departure document: the highest version that is valid now and issued by the source's
+    // custodian or a DocumentIssuer (shipment.rs step 5).
+    let departure: { address: Address; document: DocumentAttestation; issuerRole: number } | null =
+      null;
+    for (const { address, document } of await readDepartures(context, lotAddress)) {
+      if (
+        document.revokedAt.__option !== "None" ||
+        document.validUntil <= context.chainTime ||
+        !Uint8Array.from(document.sha256).some((byte) => byte !== 0)
+      ) {
+        continue;
+      }
+      const issuer = await context.reader.organisation("departureIssuer", document.issuer);
+      if (issuer.address !== source.custodian && issuer.role !== Role.DocumentIssuer) continue;
+      if (!departure || document.version > departure.document.version) {
+        departure = { address, document, issuerRole: issuer.role };
+      }
+    }
+    if (!departure) {
+      throw new RelayError("DEPARTURE_DOCUMENT_MISSING", `lot: ${lotAddress}`);
+    }
+    const vehicle = normaliseTicket(args.vehicleId as string) as string;
+    const note = normaliseTicket(args.consignmentNote as string) as string;
+    const load = loadDigest(vehicle, note);
+    const [batch] = await findBatchPda({ protocol: context.protocol, loadDigest: load });
+    if (await context.reader.exists(batch)) {
+      throw new RelayError("BATCH_EXISTS", `batch: ${batch}`);
+    }
+    const shipmentId = new Uint8Array(randomBytes(16));
+    const [shipment] = await findShipmentPda({ protocol: context.protocol, shipmentId });
+    const record = manifestRecord({
+      lotId: lot.lotId,
+      shipmentId,
+      index: 0,
+      batchCount: 1,
+      quantityKg: lot.supplyKg,
+      carrier: carrier.address,
+      loadDigest: load,
+    });
+    const manifest = manifestDigest(record);
+    const leaf = batchLeaf(
+      0,
+      lot.supplyKg,
+      new Uint8Array(getAddressEncoder().encode(carrier.address)),
+      load,
+      manifest,
+    );
+    const { root, proofs } = manifestTree([leaf]);
+    const until = validUntil(context, "prepare_shipment");
+    const message = prepareShipmentMessage(
+      context.programId,
+      context.instanceId,
+      lot.lotId,
+      shipmentId,
+      lot.supplyKg,
+      owner.name,
+      destinationOrg.displayName,
+      destination.siteCode,
+      1,
+      root,
+      {
+        sha256: Uint8Array.from(departure.document.sha256),
+        version: departure.document.version,
+      },
+      lot.revision,
+      until,
+    );
+    return {
+      plan: {
+        ownerOrg: owner.address,
+        lot: lotAddress,
+        position,
+        sourceClass: lot.custodianClass,
+        sourceCustodian: source.custodian,
+        destinationClass: destinationAddress,
+        destinationOrg: destination.custodian,
+        departureDocument: departure.address,
+        departureIssuer: departure.document.issuer,
+        shipment,
+        shipmentId: hex(shipmentId),
+        batchCount: "1",
+        manifestRoot: hex(root),
+        expectedRevision: String(lot.revision),
+        validUntil: String(until),
+        // The batch the relay registers after the shipment confirms (§12).
+        batch,
+        batchIndex: "0",
+        batchQuantityKg: String(lot.supplyKg),
+        carrier: carrier.address,
+        loadDigest: hex(load),
+        manifestDigest: hex(manifest),
+        manifestRecord: record,
+        proof: proofs[0]?.map((sibling) => hex(sibling)).join(",") ?? "",
+      },
+      fields: textFields(message),
+      text: message,
+      validUntil: until,
+      signers: stored("prepare_shipment", [owner]),
+      lot: lotAddress,
+      facility: null,
+      loan: null,
+      intent: null,
+      payment: null,
+    };
+  },
+
   async create_loading_intent(context) {
     const { args } = context;
     const lotAddress = args.lot as Address;
@@ -2314,6 +2658,40 @@ export async function buildInstruction(input: BuildInput): Promise<Instruction> 
     return createNoopSigner(wallet);
   };
   switch (input.kind) {
+    case "attest_departure":
+      return getAttestDocumentInstruction({
+        protocol,
+        organisation: a(plan.custodianOrg),
+        authority: await authority(protocol, wallets.custodian),
+        document: a(plan.document),
+        wallet: signer("custodian"),
+        payer: sponsor,
+        kind: DocumentKind.Departure,
+        subject: new Uint8Array(getAddressEncoder().encode(a(plan.lot))),
+        version: Number(n(plan.version)),
+        sha256: bytes(plan.sha256),
+        validUntil: n(plan.validUntil),
+      });
+    case "prepare_shipment":
+      return getPrepareShipmentInstruction({
+        sponsor,
+        protocol,
+        ownerOrg: a(plan.ownerOrg),
+        ownerAuthority: await authority(protocol, wallets.owner),
+        lot: a(plan.lot),
+        position: a(plan.position),
+        sourceClass: a(plan.sourceClass),
+        destinationClass: a(plan.destinationClass),
+        destinationOrg: a(plan.destinationOrg),
+        departureDocument: a(plan.departureDocument),
+        departureIssuer: a(plan.departureIssuer),
+        shipment: a(plan.shipment),
+        shipmentId: bytes(plan.shipmentId),
+        batchCount: Number(n(plan.batchCount)),
+        manifestRoot: bytes(plan.manifestRoot),
+        expectedRevision: n(plan.expectedRevision),
+        validUntil: n(plan.validUntil),
+      });
     case "create_loading_intent":
       return getCreateLoadingIntentInstruction({
         sponsor,

@@ -118,6 +118,12 @@ export interface LiveLending {
   grade: string;
   custodianClass: string;
   loading: LiveLoading;
+  shipping: LiveShipping;
+}
+// program-custody.md §12: what the owner chooses when preparing a shipment, from chain rows.
+export interface LiveShipping {
+  destinations: { value: string; label: string; freeKg: bigint }[]; // other sites under the lot's class policy, by site code
+  carriers: { value: string; label: string }[]; // Transporter organisations by org uuid, by name
 }
 // live-lending.md §6.10.8: a loading intent as the web shows it.
 export type LoadingState = "open" | "ready" | "recorded" | "expired" | "cancelled" | "outdated";

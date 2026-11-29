@@ -214,6 +214,9 @@ export const COMMAND_KINDS = [
   "create_loading_intent",
   "record_loading",
   "accept_loading",
+  // program-custody.md §12: the shipping kinds.
+  "attest_departure",
+  "prepare_shipment",
 ] as const;
 export const OPEN_COMMAND_STATUSES = [
   "awaiting_signatures",
@@ -229,6 +232,7 @@ export const SIGNER_ROLES = [
   "payer",
   "owner",
   "terminal",
+  "custodian",
 ] as const;
 /** A chain_loading_intents row (supabase/migrations/20261127001300_chain_custody_loading.sql). */
 export interface ChainLoadingIntentRow extends ProjectionColumns {

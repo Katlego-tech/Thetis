@@ -57,6 +57,7 @@ import {
   type LivePaymentState,
   type LiveReader,
   type LiveReleaseView,
+  type LiveShipping,
   type LiveValuation,
 } from "./types";
 
@@ -924,6 +925,30 @@ export function liveReader(snapshot: LiveSnapshot, now: Date): LiveReader {
     };
   }
 
+  /** The sites a lot may ship to and the carriers that may take it (program-custody.md §12). */
+  function shippingOf(lot: ChainLotRow): LiveShipping {
+    const destinations = [...data.custodianClassByAddress.values()]
+      .map(({ row }) => row)
+      .filter(
+        (site) => site.address !== lot.custodian_class && site.class_policy === lot.class_policy,
+      )
+      .map((site) => ({
+        value: site.address,
+        label: `${data.organisationByAddress.get(site.custodian)?.row.display_name ?? "Unnamed custodian"}, ${site.site_code}`,
+        freeKg:
+          parseU64(site.approved_capacity_kg) -
+          parseU64(site.occupied_kg) -
+          parseU64(site.reserved_inbound_kg),
+      }))
+      .toSorted((first, second) => compareText(first.label, second.label));
+    const carriers = [...data.organisationByAddress.values()]
+      .map(({ row }) => row)
+      .filter((row) => row.role === "Transporter" && row.slug !== null)
+      .map((row) => ({ value: row.org_id, label: row.display_name }))
+      .toSorted((first, second) => compareText(first.label, second.label));
+    return { destinations, carriers };
+  }
+
   function lotView(lot: ChainLotRow, member: OrganisationRow): LiveLotView {
     const classPolicy = data.classPolicyByAddress.get(lot.class_policy)?.row;
     const custodianClass = data.custodianClassByAddress.get(lot.custodian_class)?.row;
@@ -1067,6 +1092,7 @@ export function liveReader(snapshot: LiveSnapshot, now: Date): LiveReader {
       grade: lot.grade,
       custodianClass: lot.custodian_class,
       loading: loadingView(lot, shown, member, loanViews),
+      shipping: shippingOf(lot),
     };
 
     return {

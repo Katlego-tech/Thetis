@@ -381,6 +381,8 @@ describe("loading reads", () => {
       "create_loading_intent",
       "record_loading",
       "accept_loading",
+      "attest_departure",
+      "prepare_shipment",
     ];
     expect([...COMMAND_KINDS]).toEqual(kinds);
     const snapshot = loadingSnapshot(["khunou"]);

@@ -43,6 +43,11 @@ const apiErrorCodes = [
   // live-lending.md "T056r driver decisions" 2: accept_loading's create-time refusals
   "LOADING_SUPERSEDED",
   "LOAN_UNDER_EXCEPTION",
+  // program-custody.md §12: the shipping refusals at create
+  "LOT_NOT_STORED",
+  "OVER_CAPACITY",
+  "DEPARTURE_DOCUMENT_MISSING",
+  "BATCH_EXISTS",
 ] as const;
 
 export type ApiErrorCode = (typeof apiErrorCodes)[number];

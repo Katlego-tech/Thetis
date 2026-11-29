@@ -590,7 +590,9 @@ describe("transaction size (field-app.md PR #69 review folds)", () => {
     expect(() => createdTableAddresses("handover", {})).toThrow(/plan has no handover/);
     // No other kind's created account enters the table (fold 9 and fold 55 stand for them).
     for (const [kind, spec] of Object.entries(KIND_SPECS)) {
-      if (kind !== "handover") expect(spec.tableCreated, kind).toBeUndefined();
+      // prepare_shipment's Shipment is the one other (program-custody.md §12).
+      if (kind === "prepare_shipment") expect(spec.tableCreated, kind).toStrictEqual(["shipment"]);
+      else if (kind !== "handover") expect(spec.tableCreated, kind).toBeUndefined();
     }
     const [created, existing, absent] = [await newKey(), await newKey(), await newKey()];
     expect(
