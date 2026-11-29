@@ -28,6 +28,7 @@ import {
 import { sharedMessageInstruction } from "../src/commands/ed25519.ts";
 import type { Caller, Relay } from "../src/commands/lifecycle.ts";
 import { postTransaction } from "../src/commands/lifecycle.ts";
+import { commandRow, commandStore, recordingRelay } from "./command-store.ts";
 import { COMPUTE_BUDGET, computeShape, decodeMessage, issued } from "./compute-price.ts";
 
 const sponsorKey = await generateKeyPairSigner();
@@ -251,4 +252,64 @@ describe("postTransaction refuses a wallet-altered message", () => {
       ).not.toBe("TRANSACTION_MISMATCH");
     }
   });
+});
+
+// The wallet signed the message it returned, so that message, not the issued one, is what the
+// sponsor signs and the chain receives (a different message would invalidate the wallet's signature).
+describe("postTransaction passes on the returned message", () => {
+  const bytesOf = (wire: string) =>
+    Buffer.from(getTransactionDecoder().decode(getBase64Encoder().encode(wire)).messageBytes);
+
+  it.each([1n, 100_000n, 200_000n])(
+    "signs and sends the wallet's message with its price of %s micro-lamports, not the issued one",
+    async (microLamports) => {
+      const priced = issued(commandInstructions(thetis(40), null), sponsor, [other]);
+      const returned = await walletAlters(priced.wire, 1, true, microLamports);
+      const store = commandStore(
+        commandRow({
+          id: COMMAND_ID,
+          status: "awaiting_signatures",
+          pending_message_base64: getBase64Decoder().decode(new Uint8Array(bytesOf(priced.wire))),
+          pending_wallet: wallet,
+          pending_last_valid_block_height: "1000",
+        }),
+        other,
+      );
+      // The chain reports a failure, which ends the command without further reads.
+      const {
+        relay: fake,
+        signed,
+        sent,
+      } = recordingRelay({
+        sponsor: { address: sponsor, privateKey: sponsorKey.keyPair.privateKey },
+        status: {
+          slot: 1n,
+          failed: { InstructionError: [2n, { Custom: 6031n }] },
+          confirmationStatus: "confirmed",
+        },
+      });
+
+      await postTransaction(fake, store.caller, COMMAND_ID, { transactionBase64: returned });
+
+      // The sponsor was handed exactly the wallet's transaction.
+      expect(signed).toStrictEqual([returned]);
+      expect(computeShape(signed[0] as string).prices).toStrictEqual([{ index: 1, microLamports }]);
+      expect(bytesOf(signed[0] as string).equals(bytesOf(returned))).toBe(true);
+      if (microLamports !== 1n) {
+        expect(bytesOf(signed[0] as string).equals(bytesOf(priced.wire))).toBe(false);
+      }
+
+      // The chain was sent one transaction: that message, now signed by the wallet and the sponsor.
+      expect(sent).toHaveLength(1);
+      const wire = sent[0] as string;
+      expect(computeShape(wire).prices).toStrictEqual([{ index: 1, microLamports }]);
+      expect(bytesOf(wire).equals(bytesOf(returned))).toBe(true);
+      if (microLamports !== 1n) expect(bytesOf(wire).equals(bytesOf(priced.wire))).toBe(false);
+      const signatures = getTransactionDecoder().decode(getBase64Encoder().encode(wire)).signatures;
+      expect(signatures[sponsor]).toBeTruthy();
+      expect(signatures[wallet as Address]).toBeTruthy();
+      expect(store.state.row.transaction_base64).toBe(wire);
+      expect(store.state.row.status).toBe("failed");
+    },
+  );
 });
