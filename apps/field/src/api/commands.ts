@@ -172,6 +172,10 @@ function unixSeconds(value: unknown, path: string): string {
     ? Date.parse(text)
     : Number.NaN;
   if (!Number.isSafeInteger(ms) || ms < 0) throw new ShapeError(path, "wrong shape");
+  // Date.parse rolls a day that does not exist into the next month (30 February reads as
+  // 2 March); the instant must print back as the text that was given.
+  if (new Date(ms).toISOString().slice(0, 19) !== text.slice(0, 19))
+    throw new ShapeError(path, "wrong shape");
   return String(ms / 1000);
 }
 
