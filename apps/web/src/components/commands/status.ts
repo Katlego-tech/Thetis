@@ -41,7 +41,7 @@ export function statusLine(view: CommandView, organisationName: (id: string) => 
         const slot =
           view.confirmedSlot === null ? "unknown" : formatSlot(BigInt(view.confirmedSlot));
         if (view.error)
-          return `The shipment was confirmed on devnet in slot ${slot}, but its batch was not registered: ${view.error.code}${view.error.detail ? ` (${view.error.detail})` : ""}. The batch can't depart; the shipment has to be cancelled and prepared again with a new consignment note.`;
+          return `The shipment is prepared on devnet (slot ${slot}), but its batch is not registered: ${view.error.code}. It can't be fixed from this screen.`;
         return `The shipment was confirmed on devnet in slot ${slot}. Thetis registers its batch with a second, sponsor-paid transaction; the batch is listed for the custodian once devnet confirms it. Reload this page if it doesn't appear.`;
       }
       return `Confirmed on devnet in slot ${view.confirmedSlot === null ? "unknown" : formatSlot(BigInt(view.confirmedSlot))}. The lot's figures update once the indexer reads this transaction.`;
