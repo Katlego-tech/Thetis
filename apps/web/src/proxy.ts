@@ -7,8 +7,8 @@ import { dataSource } from "@/data/load-reader";
 type Cookie = { name: string; value: string; options: CookieOptions };
 
 /** Paths that never need a session: the reference screens, sign-in, invitations, the account
- * page and the public run page. */
-const PUBLIC_PATH = /^\/(run|reference|login|invite|account)(\/|$)/;
+ * page, the terms and privacy pages and the public run page. */
+const PUBLIC_PATH = /^\/(run|reference|login|invite|account|terms|privacy)(\/|$)/;
 
 /**
  * In live mode, refreshes the Supabase session cookies before a page renders and sends a caller
