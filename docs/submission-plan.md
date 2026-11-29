@@ -30,7 +30,8 @@ The rule behind every step: a first-pass grader only scores what it can find on 
 **Why:** the strongest competing README puts one explorer link per step of its story right under the pitch. Ours only has seed transactions.
 
 **Do:**
-- [ ] After one clean rehearsal run, collect the devnet signature for each step: issue the lot; pledge request and lock; advance recorded; second lender's refused pledge; handover (both signatures); refused driver; border observation; arrival; release intent, payment confirmed, buyer accepts; loading; duplicate intake refused.
+- [ ] From the judged run `fiat-demo-run-04` (`~/.config/thetis/devnet/runs/fiat-demo-run-04.rehearsal.txt`), list the devnet signature for each step that ran: two facilities opened; issue the lot; valuation; pledge and lock; advance recorded; second lender's refused pledge (`InsufficientAvailable`); release intent, payment confirmed, buyer accepts; duplicate intake refused.
+- [ ] List handover, refused driver, border observation, arrival and loading as "built and tested, not yet run on devnet". Never link a transaction for them.
 - [ ] A refusal that fails in simulation has no transaction. Say so and name the error. Do not fake a link.
 - [ ] Add a `## Proof: one run on devnet` section directly under "In 30 seconds", with the run date and instance id.
 - [ ] Remove the matching bullet from Limits.
@@ -43,7 +44,7 @@ The rule behind every step: a first-pass grader only scores what it can find on 
 
 **Do:**
 - [ ] Follow the golden path table in `DEMO.md`.
-- [ ] Keep both refusals (second lender, refused driver) in.
+- [ ] Keep both refusals that ran on devnet (second lender, duplicate intake) in. Do not show a handover as done on devnet.
 - [ ] Say "devnet, synthetic data" once aloud.
 - [ ] Show no keys, codes or seed phrases on screen.
 - [ ] Target 2:50.
@@ -67,8 +68,8 @@ The rule behind every step: a first-pass grader only scores what it can find on 
 - [ ] Run one clean rehearsal on a fresh instance and keep it as the judged run. Never reset that instance afterwards. The same run supplies the transaction table in step 3.
 - [ ] Show only what the chain confirms. A step with no confirmed transaction is not shown as done. A refusal that failed in simulation has no transaction: name the error and say so.
 - [ ] Label the page devnet and synthetic, and show the program address.
-- [ ] Put the URL in `event.toml` `demo_url`, the README's "See it" line and the submission form.
-- [ ] Remove the "no hosted demo" bullet from the README's Limits.
+- [x] The page is live (29 November): https://d1fqkhr51cjgqp.cloudfront.net/run. It is in the README's "See it" line; the submission form's live link is still to fill in.
+- [x] The README's Limits now say the hosted page is read only and that the API and fee sponsor are not hosted.
 - [ ] If hosting cannot be ready before the video is recorded, say so in Limits and submit the video and the transaction table as the proof. Do not submit a link that depends on a laptop staying on.
 
 **Done when:** with every local service stopped, the URL opens on a phone outside the home network, shows the run without signing in, and every step's link opens on the explorer.
@@ -86,7 +87,8 @@ The rule behind every step: a first-pass grader only scores what it can find on 
 - [ ] Description: problem, what we built, why Solana (reuse the README text), limits.
 - [ ] Links: repository, video, live demo.
 - [ ] Decide whether to opt into the South Africa local track (the tracks page lists no extra requirements).
-- [ ] Do not claim the Solana Mobile track: it needs a dApp Store submission we have not made.
+- [ ] Do not claim the Solana Mobile track: it needs a dApp Store submission we have not made (owner, 28 Nov: no listing for now).
+- [ ] Do not offer an APK download: no API or fee sponsor is hosted, so a released app could not sign in (owner, 29 Nov: skip the APK).
 
 **Done when:** every field in the form is pasted from the file and the file has no empty field.
 
@@ -94,7 +96,7 @@ The rule behind every step: a first-pass grader only scores what it can find on 
 
 **Do:**
 - [ ] Web at 1440: queue, lot dossier, the refused pledge, release.
-- [ ] Field app on a phone: issue, handover signed, refused driver.
+- [ ] Field app on a phone: wallet linked, intake with its weighbridge ticket, issue confirmed. No handover shots until handovers run on devnet.
 - [ ] Add four to the README under "What it does" and upload them to the form's Images step.
 - [ ] Every shot shows the synthetic label.
 
