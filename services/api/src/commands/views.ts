@@ -22,7 +22,9 @@ export type CommandKind =
   | "record_observation"
   | "create_loading_intent"
   | "record_loading"
-  | "accept_loading";
+  | "accept_loading"
+  | "attest_departure"
+  | "prepare_shipment";
 export type CommandStatus =
   | "awaiting_signatures"
   | "submitted"
@@ -177,6 +179,16 @@ export const RELAY_ERRORS = {
   LOAN_UNDER_EXCEPTION: [
     409,
     "A payment correction is open on this loan, so it can't accept a loading.",
+  ],
+  LOT_NOT_STORED: [409, "The lot is not stored and unrestricted at its site, so it can't ship."],
+  OVER_CAPACITY: [409, "The destination site has no room for the whole lot."],
+  DEPARTURE_DOCUMENT_MISSING: [
+    409,
+    "The lot has no valid departure document. Its custodian attests one first.",
+  ],
+  BATCH_EXISTS: [
+    409,
+    "That vehicle and consignment note are already registered. Use the trip's own consignment note.",
   ],
   TOO_MANY_LOANS: [
     409,

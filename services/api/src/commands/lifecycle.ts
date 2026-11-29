@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import {
   type Address,
+  createNoopSigner,
   getAddressDecoder,
   getBase58Decoder,
   getBase58Encoder,
@@ -757,7 +758,151 @@ async function afterConfirmed(relay: Relay, context: Caller, row: CommandRow): P
       if (!(error instanceof ChainUnavailableError)) throw error;
     }
   }
+  if (current.kind === "prepare_shipment" && current.outcome !== null) {
+    current = await registerBatch(relay, context, current);
+  }
   return current;
+}
+
+// ---------------------------------------------------------------- batch registration (program-custody.md §12)
+
+/** Per process: the register_batch transaction sent for a batch PDA and not yet answered. A
+ * restart loses it; the next read then finds the PDA (it landed) or sends the same leaf again. */
+const registrations = new Map<
+  string,
+  { signature: string; wire: string; lastValidBlockHeight: bigint }
+>();
+
+/** The batch error codes that end registration: the owner cancels and prepares again. */
+const REGISTRATION_ENDED = new Set(["BATCH_CONFLICT", "BATCH_REGISTRATION_FAILED"]);
+
+/** §12 and §4.2's registration retries: after a confirmed prepare_shipment, register the plan's
+ * batch with a sponsor-paid register_batch. Registered only when the batch PDA, read at
+ * confirmed, holds the plan's leaf; a program refusal is reported, never retried. */
+export async function registerBatch(
+  relay: Relay,
+  context: Caller,
+  row: CommandRow,
+): Promise<CommandRow> {
+  if (row.error_code !== null && REGISTRATION_ENDED.has(row.error_code)) return row;
+  const { plan } = row;
+  const batch = plan.batch as Address;
+  try {
+    const [account] = await relay.chain.accounts([batch]);
+    if (account?.exists) {
+      registrations.delete(batch);
+      if (batchMatches(account, plan, relay.protocol)) return row;
+      return transition(context, row, {
+        error_code: "BATCH_CONFLICT",
+        error_detail: `batch ${batch} holds another load's values`,
+      });
+    }
+    const attempt = registrations.get(batch);
+    if (attempt) {
+      const status = await relay.chain.status(attempt.signature);
+      if (status && status.failed !== null) {
+        registrations.delete(batch);
+        const { error_code } = failure({ ...row, transaction_base64: attempt.wire }, status.failed);
+        return transition(context, row, {
+          error_code: "BATCH_REGISTRATION_FAILED",
+          error_detail: `batch 1: ${error_code}`,
+        });
+      }
+      // Landed but not yet readable, or still able to land: wait for a later read.
+      if (status) return row;
+      if ((await relay.chain.blockHeight()) <= attempt.lastValidBlockHeight) return row;
+      registrations.delete(batch);
+    }
+    const [shipmentAccount] = await relay.chain.accounts([plan.shipment as Address]);
+    if (!shipmentAccount?.exists) return row;
+    const shipment = contracts.decodeShipment(shipmentAccount as never).data;
+    if (shipment.status !== contracts.ShipmentStatus.Prepared) return row;
+    const sponsor = await relay.sponsor.address();
+    const register = contracts.getRegisterBatchInstruction({
+      payer: createNoopSigner(sponsor),
+      protocol: relay.protocol,
+      shipment: plan.shipment as Address,
+      batch,
+      index: Number(plan.batchIndex),
+      quantityKg: BigInt(plan.batchQuantityKg as string),
+      carrier: plan.carrier as Address,
+      loadDigest: Buffer.from(plan.loadDigest as string, "hex"),
+      manifestDigest: Buffer.from(plan.manifestDigest as string, "hex"),
+      proof: (plan.proof as string).split(",").map((sibling) => Buffer.from(sibling, "hex")),
+    });
+    const table = await tableAddress(context, row);
+    const { blockhash, lastValidBlockHeight } = await relay.chain.latestBlockhash();
+    const built = compileCommandWire(
+      commandInstructions(register, null),
+      sponsor,
+      { blockhash: blockhash as never, lastValidBlockHeight },
+      { address: table, keys: [] },
+    );
+    tooLarge(built.bytes);
+    const wire = await sponsorSign(relay, built.wire, table);
+    registrations.set(batch, {
+      signature: feePayerSignature(wire, sponsor),
+      wire,
+      lastValidBlockHeight,
+    });
+    await relay.chain.send(wire);
+    // Answer within this request when devnet does, so the page that confirmed the shipment
+    // also shows the registration's outcome; otherwise a later read picks it up.
+    for (let round = 0; round < POLL_FOR_MS / POLL_MS; round++) {
+      await relay.sleep(POLL_MS);
+      const status = await relay.chain.status(feePayerSignature(wire, sponsor));
+      if (
+        status &&
+        (status.failed !== null ||
+          status.confirmationStatus === "confirmed" ||
+          status.confirmationStatus === "finalized")
+      )
+        break;
+    }
+    return reconcileOnce(relay, context, row);
+  } catch (error) {
+    // The registration step never changes what the command's own outcome says; a read or send
+    // that fails now is tried again on the next read of the command.
+    if (error instanceof ChainUnavailableError || error instanceof RelayError) {
+      console.warn("batch registration deferred", {
+        id: row.id,
+        message: error.message.slice(0, 160),
+      });
+      return row;
+    }
+    throw error;
+  }
+}
+
+/** One more pass after the wait: it reads the PDA and the attempt again but sends nothing new
+ * while the attempt can still land. */
+async function reconcileOnce(relay: Relay, context: Caller, row: CommandRow) {
+  await relay.sleep(REREAD_MS);
+  return registerBatch(relay, context, row);
+}
+
+/** The batch account holds exactly the plan's leaf (§4.2's reconciliation fields). */
+function batchMatches(
+  account: Parameters<typeof contracts.decodeManifestBatch>[0],
+  plan: CommandRow["plan"],
+  protocol: Address,
+): boolean {
+  let batch: contracts.ManifestBatch;
+  try {
+    batch = contracts.decodeManifestBatch(account as never).data as contracts.ManifestBatch;
+  } catch {
+    return false;
+  }
+  const hex = (bytes: ArrayLike<number>) => Buffer.from(Uint8Array.from(bytes)).toString("hex");
+  return (
+    batch.protocol === protocol &&
+    batch.shipment === plan.shipment &&
+    String(batch.index) === plan.batchIndex &&
+    String(batch.quantityKg) === plan.batchQuantityKg &&
+    batch.carrier === plan.carrier &&
+    hex(batch.loadDigest) === plan.loadDigest &&
+    hex(batch.manifestDigest) === plan.manifestDigest
+  );
 }
 
 // ---------------------------------------------------------------- building and sending
