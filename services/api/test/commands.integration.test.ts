@@ -58,6 +58,7 @@ import {
   decodeShipment,
   findAcceptancePda,
   findAuthorityPda,
+  findBatchPda,
   findHandoverPda,
   findIntakePda,
   findLockPda,
@@ -103,6 +104,7 @@ import {
   formatTonnes,
   intakeDigest,
   issueLotMessage,
+  loadDigest,
   loadingIntentMessage,
   observationMessage,
   recordLoadingMessage,
@@ -3834,4 +3836,147 @@ describe("T056r relay follow-ups on the real program", () => {
     });
     expect(w.chain.sent.length).toBe(before);
   }, 240_000);
+});
+
+/** Port Terminal T1's PORT-T1 site under the lot's class policy, 5,000 t approved. */
+async function portSite(w: World) {
+  const classPolicy = await classPolicyPda(w.protocol);
+  const [destination] = await getProgramDerivedAddress({
+    programAddress: THETIS_PROGRAM_ADDRESS,
+    seeds: [
+      "custodian_class",
+      getAddressEncoder().encode(w.protocol),
+      getAddressEncoder().encode(w.orgs.portT1),
+      getAddressEncoder().encode(classPolicy),
+      "PORT-T1",
+    ],
+  });
+  await send(
+    w.svm,
+    [
+      getAccreditCustodianClassInstruction({
+        protocol: w.protocol,
+        custodian: w.orgs.portT1,
+        classPolicy,
+        custodianClass: destination,
+        accreditor,
+        payer,
+        siteCode: "PORT-T1",
+        approvedCapacityKg: 5_000_000n,
+      }),
+    ],
+    [accreditor],
+  );
+  return destination;
+}
+
+/** Kopano attests the lot's release note through the relay, the sponsor paying (§12). */
+async function attestDeparture(w: World) {
+  const evidence = await loadingEvidence(w, "kopano", { purpose: "transport" });
+  const view = confirmed(
+    await run(
+      w,
+      "kopano",
+      "attest_departure",
+      { lot: w.lot, evidenceVersionId: evidence.versionId, validForDays: "30" },
+      { custodian: kopanoHolder() },
+    ),
+    "DocumentAttested",
+  );
+  return { view, evidence };
+}
+
+const shipArgs = (w: World, destinationClass: Address) => ({
+  lot: w.lot,
+  destinationClass,
+  carrier: orgIds.mosela,
+  vehicleId: "abc 123 gp",
+  consignmentNote: "cn-0001",
+});
+
+describe("shipping from the web on the real program (program-custody.md §12)", () => {
+  it("a pledged lot: Kopano attests, Khunou prepares, the relay registers the batch Kopano holds, and Kopano can hand it to Mosela", async () => {
+    const w = await world();
+    await pledgedLoan(w);
+    const destination = await portSite(w);
+    const { view: attested, evidence } = await attestDeparture(w);
+    expect(attested.signers.map((s) => [s.role, s.organisationId, s.method])).toStrictEqual([
+      ["custodian", orgIds.kopano, "transaction"],
+    ]);
+    expect(attested.outcome?.data).toMatchObject({ version: 1 });
+
+    const chainTime = w.svm.getClock().unixTimestamp;
+    const created = await create(w, "khunou", "prepare_shipment", shipArgs(w, destination));
+    expect(created.signers.map((s) => [s.role, s.organisationId, s.method])).toStrictEqual([
+      ["owner", orgIds.khunou, "text"],
+    ]);
+    const validUntil = BigInt(Date.parse(created.text?.validUntil ?? "") / 1000);
+    expect(validUntil - chainTime).toBe(570n);
+    const field = (label: string) => created.fields.find((f) => f.label === label)?.value;
+    expect(field("Quantity")).toBe(formatTonnes(LOT_KG));
+    expect(field("To")).toBe(ORGS.portT1.name);
+    expect(field("Site")).toBe("PORT-T1");
+    expect(field("Batches")).toBe("1");
+    expect(field("Departure document")).toBe(`${evidence.sha256} v1`);
+
+    const prepared = confirmed(
+      data<CommandView>(await signText(w, "khunou", created, "owner", wallets.khunouLoading)),
+      "ShipmentPrepared",
+    );
+    expect(prepared.outcome?.data).toMatchObject({ lot: w.lot, committedKg: String(LOT_KG) });
+    const [batch] = await findBatchPda({
+      protocol: w.protocol,
+      loadDigest: loadDigest("ABC123GP", "CN-0001"),
+    });
+    const registered = decodeManifestBatch(w.svm.getAccount(batch) as never).data;
+    expect(registered.holder).toBe(w.orgs.kopano);
+    expect(registered.carrier).toBe(w.orgs.mosela);
+    expect(registered.quantityKg).toBe(LOT_KG);
+    expect(registered.batchCount).toBe(1);
+    const shipment = decodeShipment(w.svm.getAccount(registered.shipment) as never).data;
+    expect(shipment.registeredCount).toBe(1);
+    expect(shipment.registeredKg).toBe(LOT_KG);
+    expect(shipment.status).toBe(ShipmentStatus.Prepared);
+    // A later read of the confirmed command sends nothing more: the batch is registered.
+    const sent = w.chain.sent.length;
+    const again = data<CommandView>(
+      await call(w, "GET", `/v1/commands/${prepared.id}`, people.khunou),
+    );
+    expect(again.error).toBeNull();
+    expect(w.chain.sent.length).toBe(sent);
+
+    const handover = await create(w, "kopano", "handover", { batch, to: orgIds.mosela });
+    expect(handover.signers.map((s) => [s.role, s.organisationId])).toStrictEqual([
+      ["holder", orgIds.kopano],
+      ["next_holder", orgIds.mosela],
+    ]);
+  });
+
+  it("refuses before any text: no departure document, a carrier that is not a transporter, the lot's own site, and a non-holder", async () => {
+    const w = await world();
+    const destination = await portSite(w);
+    const post = (org: OrgKey, args: Record<string, string>) =>
+      call(w, "POST", "/v1/commands", people[org], {
+        kind: "prepare_shipment",
+        organisationId: orgIds[org],
+        args,
+      });
+    expect(errorOf(await post("khunou", shipArgs(w, destination))).code).toBe(
+      "DEPARTURE_DOCUMENT_MISSING",
+    );
+    await attestDeparture(w);
+    expect(
+      errorOf(await post("khunou", { ...shipArgs(w, destination), carrier: orgIds.portT1 })).code,
+    ).toBe("VALIDATION");
+    expect(errorOf(await post("khunou", shipArgs(w, w.custodianClass))).code).toBe("VALIDATION");
+    expect(errorOf(await post("buyer", shipArgs(w, destination))).code).toBe("NOT_AUTHORISED");
+    // Only the lot's custodian attests its departure document.
+    const evidence = await loadingEvidence(w, "khunou", { purpose: "transport" });
+    const attest = await call(w, "POST", "/v1/commands", people.khunou, {
+      kind: "attest_departure",
+      organisationId: orgIds.khunou,
+      args: { lot: w.lot, evidenceVersionId: evidence.versionId, validForDays: "30" },
+    });
+    expect(errorOf(attest).code).toBe("NOT_AUTHORISED");
+  });
 });
