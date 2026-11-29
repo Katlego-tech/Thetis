@@ -16,6 +16,9 @@ export const bankUploadFailed =
 export const loadingUploadFailed =
   "Thetis could not store the loading document. Nothing was recorded.";
 
+export const releaseNoteUploadFailed =
+  "Thetis could not store the release note. Nothing was recorded.";
+
 export function bankFileProblem(file: File | null): string | null {
   if (!file) return bankFileRefused;
   const typed = (BANK_FILE_TYPES as readonly string[]).includes(file.type);
@@ -26,8 +29,8 @@ export function bankFileProblem(file: File | null): string | null {
 export async function uploadEvidenceFile(input: {
   file: File;
   ownerOrganisationId: string;
-  /** bank: the lot_id; loading: the lot's chain address (§6.10.3) */
-  purpose: "bank" | "loading";
+  /** bank: the lot_id; loading and transport: the lot's chain address (§6.10.3) */
+  purpose: "bank" | "loading" | "transport";
   subjectRef: string;
   userId: string;
   token: string;

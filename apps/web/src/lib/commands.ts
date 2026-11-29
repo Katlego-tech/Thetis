@@ -21,7 +21,9 @@ export type CommandKind =
   | "repay_simulated"
   | "create_loading_intent"
   | "record_loading"
-  | "accept_loading";
+  | "accept_loading"
+  | "attest_departure"
+  | "prepare_shipment";
 export type CommandStatus =
   | "awaiting_signatures"
   | "submitted"
@@ -37,7 +39,8 @@ export type SignerRole =
   | "depositor"
   | "payer"
   | "owner"
-  | "terminal";
+  | "terminal"
+  | "custodian";
 export interface CommandView {
   id: string;
   kind: CommandKind;
@@ -149,6 +152,8 @@ export const kindTitles: Record<CommandKind, string> = {
   create_loading_intent: "Create loading intent",
   record_loading: "Record loading",
   accept_loading: "Accept loading",
+  attest_departure: "Attest departure document",
+  prepare_shipment: "Prepare shipment",
 };
 
 export const roleLabels: Record<SignerRole, string> = {
@@ -160,6 +165,7 @@ export const roleLabels: Record<SignerRole, string> = {
   payer: "Payer",
   owner: "Owner",
   terminal: "Terminal",
+  custodian: "Custodian",
 };
 
 const authority = "A signer's authority does not allow this action.";

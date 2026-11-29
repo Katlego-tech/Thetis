@@ -56,6 +56,8 @@ const signerCounts: Record<CommandKind, number> = {
   create_loading_intent: 1,
   record_loading: 2,
   accept_loading: 1,
+  attest_departure: 1,
+  prepare_shipment: 1,
 };
 
 // Loading (live-lending.md §6.10.5, verbatim).

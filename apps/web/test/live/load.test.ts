@@ -264,6 +264,8 @@ describe("loadLiveSnapshot", () => {
             "create_loading_intent",
             "record_loading",
             "accept_loading",
+            "attest_departure",
+            "prepare_shipment",
           ],
           "in",
         ],
