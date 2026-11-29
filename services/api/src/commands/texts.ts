@@ -524,3 +524,125 @@ export function recordLoadingMessage(
     validUntil,
   );
 }
+
+// ---------------------------------------------------------------- shipments (program-custody.md §6.2, §6.3, §12)
+
+/** program-custody.md §6.2's `prepare_shipment_message`, byte for byte. */
+export function prepareShipmentMessage(
+  programId: string,
+  instanceId: Uint8Array,
+  lotId: string,
+  shipmentId: Uint8Array,
+  quantityKg: bigint,
+  owner: string,
+  destination: string,
+  siteCode: string,
+  batchCount: number,
+  manifestRoot: Uint8Array,
+  departure: { sha256: Uint8Array; version: number },
+  expectedRevision: bigint,
+  validUntil: bigint,
+): Uint8Array {
+  return envelope(
+    programId,
+    hex(instanceId),
+    "Prepare shipment",
+    [
+      ["Lot", lotId],
+      ["Shipment", hex(shipmentId)],
+      ["Quantity", formatTonnes(quantityKg)],
+      ["Owner", owner],
+      ["To", destination],
+      ["Site", siteCode],
+      ["Batches", String(batchCount)],
+      ["Manifest", hex(manifestRoot)],
+      ["Departure document", `${hex(departure.sha256)} v${departure.version}`],
+      ["Revision", String(expectedRevision)],
+    ],
+    validUntil,
+  );
+}
+
+/** program-custody.md §3: one trip's consignment identity, over ids already normalised with
+ * `normaliseTicket`. */
+export function loadDigest(vehicleId: string, consignmentNote: string): Uint8Array {
+  return sha256(`thetis-load-v1\n${vehicleId}\n${consignmentNote}`);
+}
+
+/** program-custody.md §12: the batch's manifest record, whose SHA-256 is its `manifest_digest`. */
+export function manifestRecord(input: {
+  lotId: string;
+  shipmentId: Uint8Array;
+  index: number;
+  batchCount: number;
+  quantityKg: bigint;
+  carrier: string;
+  loadDigest: Uint8Array;
+}): string {
+  return [
+    "thetis-manifest-v1",
+    input.lotId,
+    hex(input.shipmentId),
+    `${input.index + 1} of ${input.batchCount}`,
+    String(input.quantityKg),
+    input.carrier,
+    hex(input.loadDigest),
+  ].join("\n");
+}
+
+export function manifestDigest(record: string): Uint8Array {
+  return sha256(record);
+}
+
+const MANIFEST_DEPTH = 4;
+
+function digest(...parts: Uint8Array[]): Uint8Array {
+  const hash = createHash("sha256");
+  for (const part of parts) hash.update(part);
+  return new Uint8Array(hash.digest());
+}
+
+/** manifest.rs `batch_leaf`: SHA-256 of `0x00 ‖ index ‖ quantity_kg (u64 LE) ‖ carrier ‖ load ‖
+ * manifest`. `carrier` is the 32 address bytes. */
+export function batchLeaf(
+  index: number,
+  quantityKg: bigint,
+  carrier: Uint8Array,
+  load: Uint8Array,
+  manifest: Uint8Array,
+): Uint8Array {
+  const quantity = new Uint8Array(8);
+  new DataView(quantity.buffer).setBigUint64(0, quantityKg, true);
+  return digest(Uint8Array.of(0, index), quantity, carrier, load, manifest);
+}
+
+function node(left: Uint8Array, right: Uint8Array): Uint8Array {
+  return digest(Uint8Array.of(1), left, right);
+}
+
+/** program-custody.md §6.3: the 16-leaf tree's root and each leaf's proof (siblings from the leaf
+ * level up). Leaves past `leaves.length` are 32 zero bytes, unhashed. */
+export function manifestTree(leaves: readonly Uint8Array[]): {
+  root: Uint8Array;
+  proofs: Uint8Array[][];
+} {
+  const width = 1 << MANIFEST_DEPTH;
+  if (leaves.length < 1 || leaves.length > width) throw new Error("1 to 16 leaves");
+  let level: Uint8Array[] = Array.from(
+    { length: width },
+    (_, i) => leaves[i] ?? new Uint8Array(32),
+  );
+  const proofs: Uint8Array[][] = leaves.map(() => []);
+  for (let depth = 0; depth < MANIFEST_DEPTH; depth++) {
+    leaves.forEach((_, index) => {
+      const at = index >> depth;
+      proofs[index]?.push(level[at ^ 1] as Uint8Array);
+    });
+    const next: Uint8Array[] = [];
+    for (let i = 0; i < level.length; i += 2) {
+      next.push(node(level[i] as Uint8Array, level[i + 1] as Uint8Array));
+    }
+    level = next;
+  }
+  return { root: level[0] as Uint8Array, proofs };
+}
