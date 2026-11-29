@@ -766,41 +766,77 @@ async function afterConfirmed(relay: Relay, context: Caller, row: CommandRow): P
 
 // ---------------------------------------------------------------- batch registration (program-custody.md §12)
 
-/** Per process: the register_batch transaction sent for a batch PDA and not yet answered. A
+/** Per process: the register_batch transaction sent for a batch PDA and not yet answered. Set
+ * only after the send succeeded; removed once the batch is registered, in conflict or failed. A
  * restart loses it; the next read then finds the PDA (it landed) or sends the same leaf again. */
 const registrations = new Map<
   string,
   { signature: string; wire: string; lastValidBlockHeight: bigint }
 >();
+/** Per process: the registration step running for a batch PDA, shared by concurrent reads. */
+const registering = new Map<string, Promise<CommandRow>>();
 
-/** The batch error codes that end registration: the owner cancels and prepares again. */
+/** The batch error codes that end registration: nothing on this relay can fix them. */
 const REGISTRATION_ENDED = new Set(["BATCH_CONFLICT", "BATCH_REGISTRATION_FAILED"]);
+/** How long a read that sent the registration waits for devnet's answer before returning. */
+const REGISTRATION_WAIT_ROUNDS = 5;
 
 /** §12 and §4.2's registration retries: after a confirmed prepare_shipment, register the plan's
  * batch with a sponsor-paid register_batch. Registered only when the batch PDA, read at
- * confirmed, holds the plan's leaf; a program refusal is reported, never retried. */
-export async function registerBatch(
+ * confirmed, holds the plan's leaf; a program refusal is reported, never retried. Concurrent
+ * reads of the command share one step, so they send at most one transaction. */
+export function registerBatch(relay: Relay, context: Caller, row: CommandRow): Promise<CommandRow> {
+  if (row.error_code !== null && REGISTRATION_ENDED.has(row.error_code)) {
+    return Promise.resolve(row);
+  }
+  const batch = row.plan.batch as string;
+  const running = registering.get(batch);
+  if (running) return running;
+  const step = registrationStep(relay, context, row, true).finally(() => registering.delete(batch));
+  registering.set(batch, step);
+  return step;
+}
+
+/** What the batch account says now, read fresh at confirmed: registered, conflict, or absent. */
+async function readBatch(relay: Relay, row: CommandRow) {
+  const [account] = await relay.chain.accounts([row.plan.batch as Address]);
+  if (!account?.exists) return "absent" as const;
+  return batchMatches(account, row.plan, relay.protocol)
+    ? ("registered" as const)
+    : ("conflict" as const);
+}
+
+async function settleBatch(
+  context: Caller,
+  row: CommandRow,
+  found: "registered" | "conflict",
+): Promise<CommandRow> {
+  registrations.delete(row.plan.batch as string);
+  if (found === "registered") return row;
+  return transition(context, row, {
+    error_code: "BATCH_CONFLICT",
+    error_detail: `batch ${row.plan.batch} holds another load's values`,
+  });
+}
+
+async function registrationStep(
   relay: Relay,
   context: Caller,
   row: CommandRow,
+  send: boolean,
 ): Promise<CommandRow> {
-  if (row.error_code !== null && REGISTRATION_ENDED.has(row.error_code)) return row;
   const { plan } = row;
   const batch = plan.batch as Address;
   try {
-    const [account] = await relay.chain.accounts([batch]);
-    if (account?.exists) {
-      registrations.delete(batch);
-      if (batchMatches(account, plan, relay.protocol)) return row;
-      return transition(context, row, {
-        error_code: "BATCH_CONFLICT",
-        error_detail: `batch ${batch} holds another load's values`,
-      });
-    }
+    const found = await readBatch(relay, row);
+    if (found !== "absent") return settleBatch(context, row, found);
     const attempt = registrations.get(batch);
     if (attempt) {
       const status = await relay.chain.status(attempt.signature);
       if (status && status.failed !== null) {
+        // Another send may have registered the batch first; only an absent batch is a failure.
+        const again = await readBatch(relay, row);
+        if (again !== "absent") return settleBatch(context, row, again);
         registrations.delete(batch);
         const { error_code } = failure({ ...row, transaction_base64: attempt.wire }, status.failed);
         return transition(context, row, {
@@ -808,11 +844,12 @@ export async function registerBatch(
           error_detail: `batch 1: ${error_code}`,
         });
       }
-      // Landed but not yet readable, or still able to land: wait for a later read.
+      // Landed but not yet readable, or still able to land: a later read reconciles it.
       if (status) return row;
       if ((await relay.chain.blockHeight()) <= attempt.lastValidBlockHeight) return row;
       registrations.delete(batch);
     }
+    if (!send) return row;
     const [shipmentAccount] = await relay.chain.accounts([plan.shipment as Address]);
     if (!shipmentAccount?.exists) return row;
     const shipment = contracts.decodeShipment(shipmentAccount as never).data;
@@ -840,17 +877,14 @@ export async function registerBatch(
     );
     tooLarge(built.bytes);
     const wire = await sponsorSign(relay, built.wire, table);
-    registrations.set(batch, {
-      signature: feePayerSignature(wire, sponsor),
-      wire,
-      lastValidBlockHeight,
-    });
+    const signature = feePayerSignature(wire, sponsor);
     await relay.chain.send(wire);
-    // Answer within this request when devnet does, so the page that confirmed the shipment
-    // also shows the registration's outcome; otherwise a later read picks it up.
-    for (let round = 0; round < POLL_FOR_MS / POLL_MS; round++) {
+    registrations.set(batch, { signature, wire, lastValidBlockHeight });
+    // A short wait so the page that confirmed the shipment can often show the batch too; past
+    // it, a later read of the command reconciles the attempt without sending again.
+    for (let round = 0; round < REGISTRATION_WAIT_ROUNDS; round++) {
       await relay.sleep(POLL_MS);
-      const status = await relay.chain.status(feePayerSignature(wire, sponsor));
+      const status = await relay.chain.status(signature);
       if (
         status &&
         (status.failed !== null ||
@@ -859,7 +893,7 @@ export async function registerBatch(
       )
         break;
     }
-    return reconcileOnce(relay, context, row);
+    return registrationStep(relay, context, row, false);
   } catch (error) {
     // The registration step never changes what the command's own outcome says; a read or send
     // that fails now is tried again on the next read of the command.
@@ -872,13 +906,6 @@ export async function registerBatch(
     }
     throw error;
   }
-}
-
-/** One more pass after the wait: it reads the PDA and the attempt again but sends nothing new
- * while the attempt can still land. */
-async function reconcileOnce(relay: Relay, context: Caller, row: CommandRow) {
-  await relay.sleep(REREAD_MS);
-  return registerBatch(relay, context, row);
 }
 
 /** The batch account holds exactly the plan's leaf (§4.2's reconciliation fields). */
@@ -897,6 +924,12 @@ function batchMatches(
   return (
     batch.protocol === protocol &&
     batch.shipment === plan.shipment &&
+    batch.lot === plan.lot &&
+    String(batch.batchCount) === plan.batchCount &&
+    // The holder moves with each handover: it must be the source custodian only before the first.
+    (plan.sourceCustodian === undefined ||
+      batch.sequence !== 0n ||
+      batch.holder === plan.sourceCustodian) &&
     String(batch.index) === plan.batchIndex &&
     String(batch.quantityKg) === plan.batchQuantityKg &&
     batch.carrier === plan.carrier &&

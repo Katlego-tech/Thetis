@@ -1264,6 +1264,7 @@ const PREPARE: Record<CommandKind, Preparer> = {
         lot: lotAddress,
         position,
         sourceClass: lot.custodianClass,
+        sourceCustodian: source.custodian,
         destinationClass: destinationAddress,
         destinationOrg: destination.custodian,
         departureDocument: departure.address,
