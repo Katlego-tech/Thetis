@@ -43,14 +43,28 @@ export class ChainUnavailableError extends Error {
 }
 
 const TIMEOUT_MS = 10_000;
+const CHAIN_TIME_TTL_MS = 5_000;
 const LOOKUP_TABLE_PROGRAM = "AddressLookupTab1e1111111111111111111111111";
 const THETIS_PROGRAM = "jGJpdjtoDUtXMjvc4UaEi1mBeFZKqVfe9jL8ireHMs3";
 
+/** Waits before the second and third attempt. A public RPC answers 429 in bursts that pass in a
+ * second or two; one refused read should not fail a command a person is waiting on. */
+const RETRY_WAITS_MS = [500, 1_500];
+
 async function guarded<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  try {
-    return await read(AbortSignal.timeout(TIMEOUT_MS));
-  } catch (error) {
-    throw new ChainUnavailableError(error);
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await read(AbortSignal.timeout(TIMEOUT_MS));
+    } catch (error) {
+      const wait = RETRY_WAITS_MS[attempt];
+      console.warn("RPC call failed", {
+        attempt: attempt + 1,
+        retrying: wait !== undefined,
+        message: error instanceof Error ? error.message.slice(0, 160) : String(error),
+      });
+      if (wait === undefined) throw new ChainUnavailableError(error);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
   }
 }
 
@@ -68,16 +82,35 @@ function tableFrom(data: Uint8Array) {
 export function rpcChain(url: string): ChainPort {
   const rpc = createSolanaRpc(url);
   const confirmed = { commitment: "confirmed" as const };
+  let chainTimeAt: { time: bigint; readAt: number } | null = null;
+  let chainTimePending: Promise<bigint> | null = null;
   const port: ChainPort = {
     genesisHash: () => guarded((abortSignal) => rpc.getGenesisHash().send({ abortSignal })),
     slot: () => guarded((abortSignal) => rpc.getSlot(confirmed).send({ abortSignal })),
+    // Every open command page polls every 2 s and each poll asks for the chain time, which is two
+    // RPC calls. A few open pages alone exceeded a public RPC's per-method limit (29 Nov), so one
+    // reading serves all callers for CHAIN_TIME_TTL_MS, advanced by the wall clock. Texts expire
+    // 30 s before their limit, so a reading a few seconds old never lets a late signature through.
     async chainTime() {
-      const slot = await port.slot();
-      return guarded(async (abortSignal) => {
-        const time = await rpc.getBlockTime(slot).send({ abortSignal });
-        if (time === null) throw new Error(`no block time for slot ${slot}`);
-        return BigInt(time);
-      });
+      const now = Date.now();
+      if (chainTimeAt !== null && now - chainTimeAt.readAt < CHAIN_TIME_TTL_MS) {
+        return chainTimeAt.time + BigInt(Math.floor((now - chainTimeAt.readAt) / 1000));
+      }
+      chainTimePending ??= (async () => {
+        try {
+          const slot = await port.slot();
+          const time = await guarded(async (abortSignal) => {
+            const read = await rpc.getBlockTime(slot).send({ abortSignal });
+            if (read === null) throw new Error(`no block time for slot ${slot}`);
+            return BigInt(read);
+          });
+          chainTimeAt = { time, readAt: Date.now() };
+          return time;
+        } finally {
+          chainTimePending = null;
+        }
+      })();
+      return chainTimePending;
     },
     blockHeight: () =>
       guarded((abortSignal) => rpc.getBlockHeight(confirmed).send({ abortSignal })),

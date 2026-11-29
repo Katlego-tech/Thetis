@@ -10,6 +10,7 @@ import {
   getBase64EncodedWireTransaction,
   getBase64Encoder,
   getCompiledTransactionMessageDecoder,
+  getCompiledTransactionMessageEncoder,
   getTransactionDecoder,
   getTransactionEncoder,
   type Instruction,
@@ -31,6 +32,10 @@ export const COMPUTE_UNITS = 400_000;
  * transaction carries it right after the limit when it still fits MAX_TRANSACTION_BYTES; the few
  * widest shapes compile without it, exactly as before. The sponsor caps it at the same value. */
 export const COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 1n;
+/** The highest compute price a wallet may put in place of the issued one (29 Nov: Solflare kept
+ * the instruction and rewrote 1 micro-lamport to 100,000). At 400,000 units the cap adds at most
+ * 400 lamports to the fee the sponsor pays. The sponsor's allowlist holds the same cap. */
+export const MAX_WALLET_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS = 1_000_000n;
 const COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111" as Address;
 const ED25519 = "Ed25519SigVerify111111111111111111111111111" as Address;
 
@@ -143,6 +148,44 @@ function compile(
     if (getTransactionEncoder().encode(priced).length <= MAX_TRANSACTION_BYTES) return priced;
   }
   return compileMessage(instructions, sponsor, lifetime, table);
+}
+
+/** True when `returned` is the issued message with nothing changed but the value of its
+ * SetComputeUnitPrice, and that value is within the wallet cap. Any other difference is false. */
+export function differsOnlyInComputePrice(issued: Uint8Array, returned: Uint8Array): boolean {
+  if (issued.length !== returned.length) return false;
+  try {
+    const decoder = getCompiledTransactionMessageDecoder();
+    type Shape = {
+      staticAccounts: readonly Address[];
+      instructions: readonly { programAddressIndex: number; data?: Uint8Array }[];
+    };
+    const was = decoder.decode(issued) as unknown as Shape;
+    const now = decoder.decode(returned) as unknown as Shape;
+    const at = was.instructions.findIndex(
+      (instruction) =>
+        was.staticAccounts[instruction.programAddressIndex] === COMPUTE_BUDGET &&
+        instruction.data?.length === 9 &&
+        instruction.data[0] === 3,
+    );
+    const price = now.instructions[at]?.data;
+    if (at < 0 || !price || price.length !== 9 || price[0] !== 3) return false;
+    if (
+      new DataView(price.buffer, price.byteOffset, price.byteLength).getBigUint64(1, true) >
+      MAX_WALLET_COMPUTE_UNIT_PRICE_MICRO_LAMPORTS
+    )
+      return false;
+    const restored = {
+      ...now,
+      instructions: now.instructions.map((instruction, index) =>
+        index === at ? { ...instruction, data: was.instructions[at]?.data } : instruction,
+      ),
+    };
+    const bytes = getCompiledTransactionMessageEncoder().encode(restored as never);
+    return Buffer.from(bytes).equals(Buffer.from(issued));
+  } catch {
+    return false;
+  }
 }
 
 export function decodeWire(wireBase64: string): Transaction {

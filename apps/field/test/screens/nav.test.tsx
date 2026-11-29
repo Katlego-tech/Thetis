@@ -64,7 +64,7 @@ vi.mock("expo-file-system", () => {
     get size() {
       return 1_234;
     }
-    copy() {}
+    copySync() {}
     delete() {}
   }
   class Directory extends File {
